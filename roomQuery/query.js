@@ -47,7 +47,8 @@ router.get('/list', async (req, res) => {
         conditions.push(`EXISTS (SELECT 1 FROM ${dataBase}.sale s WHERE s.idRoom = r.idRoom AND s.isDeleted = 0 AND ${saleDateConds.join(' AND ')})`);
         params.push(...saleDateParams);
     }
-    // 关键词：按墓区编号/购墓人/联系人组合(姓名+电话)/购墓人电话/安葬者/备注拼串包含查找 20260926 修改 20261003 加备注,
+    // 关键词：按墓区编号/购墓人/联系人组合(姓名+电话)/购墓人电话/安葬者/备注/预定人(姓名+电话)拼串包含查找
+    // 20260926 修改 20261003 加备注, 20261130 加预定人姓名与电话,
     // 20261021 改造:room 列仍拼串 LIKE,sale.payerPhone 与联系人组合拆为 EXISTS 子查询(不再依赖派生表),
     // 原写法把全部字段拼成一串做 LIKE,跨字段粘连(上一字段尾 + 下一字段头)会误命中,拆开后按语义各自匹配,
     const keyword = String(req.query.keyword || '').trim();
@@ -57,9 +58,11 @@ router.get('/list', async (req, res) => {
             `(CONCAT(COALESCE(r.xyNumber,''),COALESCE(r.buyer,''),COALESCE(r.deceased,''),COALESCE(r.remark,'')) LIKE ?` +
             ` OR EXISTS (SELECT 1 FROM ${dataBase}.sale sk WHERE sk.idRoom = r.idRoom AND sk.isDeleted = 0 AND COALESCE(sk.payerPhone,'') LIKE ?)` +
             ` OR EXISTS (SELECT 1 FROM ${dataBase}.contacts ck WHERE ck.idRoom = r.idRoom AND ck.isDeleted = 0` +
-            ` AND CONCAT(COALESCE(ck.contacts,''),COALESCE(ck.contactsPhone,'')) LIKE ?))`,
+            ` AND CONCAT(COALESCE(ck.contacts,''),COALESCE(ck.contactsPhone,'')) LIKE ?)` +
+            ` OR EXISTS (SELECT 1 FROM ${dataBase}.reserve rk WHERE rk.idRoom = r.idRoom AND rk.isDeleted = 0` +
+            ` AND CONCAT(COALESCE(rk.liaison,''),COALESCE(rk.liaisonPhone,'')) LIKE ?))`,
         );
-        params.push(like, like, like);
+        params.push(like, like, like, like);
     }
 
     // 状态多选过滤：8 个复选框(已/未销售、已/未预定、已/未下葬、已/未迁出)每个单独按 room 对应状态列成一组,
@@ -113,7 +116,15 @@ router.get('/list', async (req, res) => {
         // 联系人拼接口径(姓名+电话、空格分隔、无活动联系人时为空串)与旧派生表一致 20260926 修改 20261003 加 remark 20261011 加 realPrice,
         const latestSale = (column) =>
             `(SELECT s.${column} FROM ${dataBase}.sale s WHERE s.idRoom = r.idRoom AND s.isDeleted = 0 ORDER BY s.idSale DESC LIMIT 1)`;
+        // 预定信息（预定限期 + 预定人）：限期取 room 副本（由预定流程回写，与墓位卡片展示同源，销售成交时同事务置空）；
+        // 预定人取该墓位活动预定记录（一穴一条，销售成交后记录软删，查不到即自然为空），
+        // 与本页其他跨表列一致走对本页行的相关子查询，不做 reserve 全表聚合派生表 20261129 新增,
+        const latestReserve = (column) =>
+            `(SELECT rs.${column} FROM ${dataBase}.reserve rs WHERE rs.idRoom = r.idRoom AND rs.isDeleted = 0 ORDER BY rs.idReserve DESC LIMIT 1)`;
         const dataSql = `SELECT r.idRoom, r.region, r.park, r.xyNumber, r.buyer,
+    r.reservationExpireDate,
+    ${latestReserve('liaison')} AS liaison,
+    ${latestReserve('liaisonPhone')} AS liaisonPhone,
     ${latestSale('payerPhone')} AS payerPhone,
     ${latestSale('createDate')} AS createDate,
     ${latestSale('realPrice')} AS realPrice,

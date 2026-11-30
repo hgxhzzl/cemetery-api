@@ -326,6 +326,8 @@ test('gravePlotBusiness/save insert(buried): 下葬 + 锚定日期 + 墓位置�
         contacts: '张三',
         contactsphone: '13800138000',
         contactsIDCard: '110101199001011234',
+        // 前端统一模型恒带 reservationExpireDate(仅 reserve 表真实列),下葬形态必须剔除 20261129 新增,
+        reservationExpireDate: '',
       }),
     });
     assert.strictEqual(response.status, 200);
@@ -338,7 +340,9 @@ test('gravePlotBusiness/save insert(buried): 下葬 + 锚定日期 + 墓位置�
     assert.ok(sqls.some((sql) => sql.includes('select min(burialDate)')));
     assert.ok(sqls.some((sql) => sql.includes('gm_data_001.contacts') && sql.includes('idRoom = ?')));
     // 2. 插入下葬记录
-    assert.ok(sqls.some((sql) => sql.includes('insert into gm_data_001.buried')));
+    const buriedInsert = calls.find((call) => call.sql.includes('insert into gm_data_001.buried'));
+    assert.ok(buriedInsert);
+    assert.ok(!buriedInsert.sql.includes('reservationExpireDate'), '下葬 INSERT 不得包含 reserve 专属列');
     // 3. 管理费起止锚定链:重排需先读活动收款行,再写 room 起止(20261018 ⑤ 改版后不再直写 coalesce(endDate)
     assert.ok(sqls.some((sql) => sql.includes('from gm_data_001.adminfee') && sql.includes('order by createDate asc')));
     // 20261021 审查修复中C:费用链的读全部落在事务内且先锁墓位行,收款行读取同样带行锁,
@@ -359,6 +363,61 @@ test('gravePlotBusiness/save insert(buried): 下葬 + 锚定日期 + 墓位置�
     assert.ok(contactsInsert.params.includes('110101199001011234'));
     // 7. contacts 聚合同步 room.contacts
     assert.ok(sqls.some((sql) => sql.includes('GROUP_CONCAT(c.contacts')));
+  } finally {
+    server.close();
+  }
+});
+
+test('gravePlotBusiness/save insert(sale): 统一模型带 reservationExpireDate 时不得拼进 sale 列清单', async () => {
+  // 销售形态同样提交前端统一业务模型(reservationExpireDate 恒存在,销售表单为空串),
+  // sale 表无此列:20261129 前未剔除导致销售新建恒报 500 Internal server error,
+  const mockPool = createMockPool({
+    routes: [
+      ['select region from', [{ region: '东区' }]],
+      ['select idRoom from', []],
+      ['rm.reservationExpireDate', []],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const gravePlotBusinessSave = require('../gravePlotBusiness/save');
+  const { server, base } = startServer(gravePlotBusinessSave, '/api/gravePlotBusiness-save');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-save/insert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'sale',
+        idBusiness: 0,
+        idRoom: '1000001',
+        realPrice: 20600,
+        payer: '张三',
+        payerPhone: '13800138000',
+        payerIDCard: '110101199001011234',
+        payee: '李四',
+        serialNo: 'A001',
+        deceased: '王五',
+        deathDate: '',
+        burialDate: '',
+        deceasedIDCard: '',
+        deceasedRelation: '',
+        contacts: '',
+        contactsphone: '',
+        contactsIDCard: '',
+        remark: '',
+        reservationExpireDate: '',
+      }),
+    });
+    assert.strictEqual(response.status, 200);
+    const body = await response.json();
+    assert.strictEqual(body.code, 0);
+
+    const calls = mockPool.calls;
+    const saleInsert = calls.find((call) => call.sql.includes('insert into gm_data_001.sale'));
+    assert.ok(saleInsert, '销售形态应插入 sale 表');
+    ['reservationExpireDate', 'deathDate', 'burialDate', 'deceased', 'contacts', 'contactsphone', 'contactsIDCard'].forEach((column) => {
+      assert.ok(!saleInsert.sql.includes(column), `销售 INSERT 不得包含非 sale 表列 ${column}`);
+    });
   } finally {
     server.close();
   }
@@ -1017,17 +1076,47 @@ test('roomQuery/list: count 单表取数,日期与关键词走 EXISTS,不再全�
     assert.ok(!countCall.sql.includes('GROUP BY idRoom'), '不应再带全表聚合的派生表');
     assert.ok(countCall.sql.includes('EXISTS (SELECT 1 FROM gm_data_001.sale s'), '日期范围应改判 EXISTS');
     assert.ok(countCall.sql.includes('EXISTS (SELECT 1 FROM gm_data_001.contacts ck'), '关键词应包含联系人 EXISTS');
+    // 关键词加预定人姓名/电话（活动 reserve 记录，一穴一条）：销售成交后记录软删即不再命中 20261130 新增,
+    assert.ok(countCall.sql.includes('EXISTS (SELECT 1 FROM gm_data_001.reserve rk'), '关键词应包含预定人/预定人电话 EXISTS');
     assert.strictEqual((countCall.sql.match(/\?/g) || []).length, countCall.params.length, 'count 占位符与参数个数应一致');
 
     assert.ok(!dataCall.sql.includes('LEFT JOIN'), '本页取数不应再 JOIN sale/contacts');
     assert.ok(dataCall.sql.includes('AS payerPhone'), '销售列应以别名保留');
     assert.ok(dataCall.sql.includes('AS contacts'), '联系人列应以别名保留');
+    // 预定信息（预定限期 + 预定人）：限期取 room 副本，预定人/电话走活动预定记录的相关子查询 20261129 新增,
+    assert.ok(dataCall.sql.includes('r.reservationExpireDate'), '预定限期应随行返回');
+    assert.ok(dataCall.sql.includes('AS liaison') && dataCall.sql.includes('AS liaisonPhone'), '预定人姓名与电话应随行返回');
+    assert.ok(!dataCall.sql.includes('GROUP BY idRoom'), '预定人列不得回退为 reserve 全表聚合派生表');
     assert.strictEqual(dataCall.params[dataCall.params.length - 2], 20, 'pageSize 应为最后一个参数前一位');
     assert.strictEqual(dataCall.params[dataCall.params.length - 1], 20, 'offset 应为 (current-1)*pageSize');
     assert.strictEqual((dataCall.sql.match(/\?/g) || []).length, dataCall.params.length, '页查询占位符与参数个数应一致');
   } finally {
     server.close();
     database.resetPoolForTesting();
+  }
+});
+
+// 墓位业务卡片列表：预定人姓名/电话各一条相关子查询（走 idx_reserve_idRoom），不回退 reserve 全表派生表；
+// 销售新建预填购墓人/电话依赖这两列随行返回 20261130 新增,
+test('gravePlotBusiness/room-list: 预定人姓名与电话同源随行返回,不走 reserve 全表派生表', async () => {
+  const mockPool = createMockPool([{ idRoom: 1, reserver: '张三', reserverPhone: '13900139000' }]);
+  database.setPoolForTesting(mockPool);
+
+  const gravePlotBusinessQuery = require('../gravePlotBusiness/query');
+  const { server, base } = startServer(gravePlotBusinessQuery, '/api/gravePlotBusiness-query');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-query/room-list?region=%E7%A6%8F%E4%B8%9C`);
+    assert.strictEqual(response.status, 200);
+    const body = await response.json();
+    assert.strictEqual(body.data.list[0].reserverPhone, '13900139000');
+
+    const dataCall = mockPool.calls[0];
+    assert.ok(dataCall.sql.includes('AS reserver'), '预定人姓名应随行返回');
+    assert.ok(dataCall.sql.includes('AS reserverPhone'), '预定人电话应随行返回(销售新建预填购墓人电话依赖此列)');
+    assert.ok(!dataCall.sql.includes('GROUP BY'), '预定人/电话不得回退为 reserve 全表聚合派生表');
+    assert.strictEqual(dataCall.params[0], '福东');
+  } finally {
+    server.close();
   }
 });
 

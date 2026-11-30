@@ -75,8 +75,11 @@ router.get('/room-list', async (req, res) => {
   // 子查询按 idRoom 取活动预定记录(一穴多条历史预定仅取最新的一条)
   // 20261021 审查修复二轮 P1-8:改相关子查询取代 LEFT JOIN 派生表——带 GROUP BY 的派生表无法与外层合并,
   // MySQL 每次请求都要先全表扫描 reserve 并落临时表,存量预定越多本页越慢;现仅对本页行走 idx_reserve_idRoom,
+  // 20261130 补预定人电话:销售新建预填购墓人电话用,与预定人姓名取同一条活动预定记录(两次索引点查,不扫全表),
   const sql = `SELECT r.*, (SELECT rs.liaison FROM ${req.data.dataBase}.reserve rs
-      WHERE rs.idRoom = r.idRoom AND rs.isDeleted = 0 ORDER BY rs.idReserve DESC LIMIT 1) AS reserver
+      WHERE rs.idRoom = r.idRoom AND rs.isDeleted = 0 ORDER BY rs.idReserve DESC LIMIT 1) AS reserver,
+    (SELECT rs.liaisonPhone FROM ${req.data.dataBase}.reserve rs
+      WHERE rs.idRoom = r.idRoom AND rs.isDeleted = 0 ORDER BY rs.idReserve DESC LIMIT 1) AS reserverPhone
     FROM ${req.data.dataBase}.room r
     WHERE ${conditions.join(' AND ')}`;
   try {

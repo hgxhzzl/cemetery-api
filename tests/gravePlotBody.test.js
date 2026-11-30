@@ -27,6 +27,9 @@ function fullBody() {
     payer: '张三',
     payerPhone: '13800138000',
     payerIDCard: '3301',
+    // 预定限期只属 reserve 表,前端统一模型恒带此键(销售/下葬也会带空串);
+    // 各形态剔除清单漏它会被拼进列清单报未知列(500),本字段纳入样本反向钉住 20261129 新增,
+    reservationExpireDate: '2026-12-31',
     realPrice: '1,200.00',
     realPriceString: '1,200.00',
     payee: '李四',
@@ -68,6 +71,8 @@ test('gravePlotBody: 销售形态捕获九项跨表值并只剔除 buried/contac
     'idBusiness', 'idRoom', 'payee', 'payer', 'payerIDCard', 'payerPhone', 'realPrice', 'realPriceString', 'remark', 'serialNo', 'type',
   ]);
   assert.ok(!('deceased' in body) && !('contacts' in body), '跨表字段应已从 sale 写入集合中剔除');
+  // sale 表没有 reservationExpireDate 列:前端提交必带该键,不剔除会导致销售新建/修改恒报 500 20261129 修复,
+  assert.ok(!('reservationExpireDate' in body), '销售形态应剔除只属 reserve 表的 reservationExpireDate');
 });
 
 test('gravePlotBody: 金额去千分位并剔除展示列,缺字段时不抛错', () => {
@@ -114,6 +119,8 @@ test('gravePlotBody: 下葬形态剔除销售侧字段但保留安葬者字段�
     'burialDate', 'contacts', 'contactsIDCard', 'contactsPhone', 'contactsphone', 'deathDate',
     'deceased', 'deceasedIDCard', 'deceasedRelation', 'idBusiness', 'idRoom', 'remark', 'type',
   ]);
+  // buried 表同样没有 reservationExpireDate 列,下葬形态必须剔除 20261129 修复,
+  assert.ok(!('reservationExpireDate' in body), '下葬形态应剔除 reservationExpireDate');
 });
 
 test('gravePlotBody: 预定形态映射 liaison 并剔除 reserve 表没有的跨表列', () => {
@@ -131,19 +138,20 @@ test('gravePlotBody: 预定形态映射 liaison 并剔除 reserve 表没有的�
     assert.ok(!(key in inserted), `新建预定应剔除 ${key}`);
   });
   // 剩余键集合必须恰为 reserve 表真实列(外加由 handler 删除的 idBusiness/type),
-  assert.deepStrictEqual(remainingKeys(inserted), ['idBusiness', 'idRoom', 'liaison', 'liaisonPhone', 'remark', 'type']);
+  // reservationExpireDate 是 reserve 自身列,必须保留 20261129 新增,
+  assert.deepStrictEqual(remainingKeys(inserted), ['idBusiness', 'idRoom', 'liaison', 'liaisonPhone', 'remark', 'reservationExpireDate', 'type']);
 
   const updated = fullBody();
   prepareReserveFormBody(updated, true);
   assert.strictEqual(updated.liaison, '张三');
   // 修改分支墓位不变:外键 idRoom 不得进 SET,其余剔除口径与新建一致,
-  assert.deepStrictEqual(remainingKeys(updated), ['idBusiness', 'liaison', 'liaisonPhone', 'remark', 'type']);
+  assert.deepStrictEqual(remainingKeys(updated), ['idBusiness', 'liaison', 'liaisonPhone', 'remark', 'reservationExpireDate', 'type']);
 });
 
 test('gravePlotBody: 安葬证形态剔除业务字段,修改分支额外剔除 idRoom', () => {
   const inserted = fullBody();
   prepareCertificateFormBody(inserted, false);
-  ['payer', 'payerPhone', 'payerIDCard', 'realPrice', 'realPriceString', 'payee', 'deceased', 'deceasedIDCard', 'contacts', 'contactsphone', 'contactsIDCard'].forEach((key) => {
+  ['payer', 'payerPhone', 'payerIDCard', 'realPrice', 'realPriceString', 'payee', 'deceased', 'deceasedIDCard', 'contacts', 'contactsphone', 'contactsIDCard', 'reservationExpireDate'].forEach((key) => {
     assert.ok(!(key in inserted), `新建安葬证应剔除 ${key}`);
   });
   assert.ok('idRoom' in inserted, '新建安葬证不剔除 idRoom(外键需要写入)');
@@ -156,7 +164,7 @@ test('gravePlotBody: 安葬证形态剔除业务字段,修改分支额外剔除 
 test('gravePlotBody: 默认业务形态剔除安葬者与联系人字段', () => {
   const body = fullBody();
   stripDefaultFormFields(body);
-  ['deceased', 'burialDate', 'deceasedIDCard', 'deceasedRelation', 'contacts', 'contactsphone', 'contactsIDCard'].forEach((key) => {
+  ['deceased', 'burialDate', 'deceasedIDCard', 'deceasedRelation', 'contacts', 'contactsphone', 'contactsIDCard', 'reservationExpireDate'].forEach((key) => {
     assert.ok(!(key in body), `默认形态应剔除 ${key}`);
   });
   ['payer', 'serialNo', 'realPrice', 'remark', 'idRoom'].forEach((key) => {
