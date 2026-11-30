@@ -46,7 +46,7 @@ npm run db:init:mysql
 
 ## 数据库迁移
 
-历史迁移脚本（登录态表 login_session、字段/权限/菜单修补等）均已在线上执行完毕并合入 [gm_data_000.sql](gm_data_000.sql)，scripts/ 下不再保留一次性迁移脚本。**新部署只需导入 [gm_data_000.sql](gm_data_000.sql) 即可获得完整最新结构**，无需执行额外迁移。
+历史迁移脚本（登录态表 login_session、字段/权限/菜单修补等）均已在线上执行完毕并合入 [gm_data_000.sql](gm_data_000.sql)，scripts/ 下不再保留一次性迁移脚本。**新部署只需导入 [gm_data_000.sql](gm_data_000.sql) 即可获得完整最新结构**，无需执行额外迁移。20261130 补清：下列小节涉及的一次性脚本（add-power-config、rename-* 系列、offline-reserve-menu、remove-* 系列、migrate-power-config、drop-power-action-columns）已于线上执行完毕后删除，小节保留等价 SQL 与行为说明备查；历史小节中出现的 `npm run db:*` 命令仅作当时操作步骤记录，现已不可执行。
 
 后续如引入新的模板库结构变更，再按需新增幂等迁移脚本。
 
