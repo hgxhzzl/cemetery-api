@@ -189,6 +189,56 @@ test('保留列防护:更新语句剔除 isDeleted/isAccount/dataBaseName/uuid/c
   assert.strictEqual(dirty.isDeleted, 1);
 });
 
+// 生成列防护(20261203 修复):room.serialNoKey / room.coordKey 是 MySQL VIRTUAL 生成列,
+// 出现在 INSERT 列清单或 UPDATE 的 SET 中会直接报 3105(ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN)。
+// 前端「修改墓位」把列表整行原样回传,这两个键必然在 req.body 里,因此构造器必须按目标表剔除,
+// 且不能被 allow 放行;同时清单按表隔离,不得误伤其它业务表的同名列。
+test('生成列防护:room 的 serialNoKey/coordKey 在新建与更新语句中被剔除', () => {
+  const businessFields = {
+    region: '福东',
+    park: '宝安',
+    yNum: 4,
+    xNum: 6,
+    serialNo: '',
+    price: 10000,
+    operator: '张测试',
+    // 以下两列由库生成,客户端回传时必须被剔除
+    serialNoKey: null,
+    coordKey: ' 福东|宝安|4|6',
+  };
+
+  const byId = public.getUpdateByIdStatement({
+    ...businessFields,
+    table: 'gm_data_003.room',
+    idfield: 'idRoom',
+    idvalue: '1000001',
+  });
+  assert.ok(!/serialNoKey|coordKey/.test(byId.sql), `按主键更新不应包含生成列,实际: ${byId.sql}`);
+
+  const byCondition = public.getUpdateByConditionStatement({
+    ...businessFields,
+    table: 'gm_data_003.room',
+    condition: { sql: 'xNum = ?', params: [6] },
+  });
+  assert.ok(!/serialNoKey|coordKey/.test(byCondition.sql), `条件更新不应包含生成列,实际: ${byCondition.sql}`);
+
+  const insert = public.getInsertStatement({ ...businessFields, table: 'gm_data_003.room' });
+  assert.ok(!/serialNoKey|coordKey/.test(insert.sql), `新建语句不应包含生成列,实际: ${insert.sql}`);
+
+  const multi = public.getMultiRowInsertStatements({
+    table: 'gm_data_003.room',
+    payloads: [{ ...businessFields }, { ...businessFields }],
+  });
+  assert.ok(multi.length > 0, '两行待建应生成至少一条多值语句');
+  multi.forEach((statement) => {
+    assert.ok(!/serialNoKey|coordKey/.test(statement.sql), `多值新建不应包含生成列,实际: ${statement.sql}`);
+  });
+
+  // 清单按表隔离:其它业务表出现同名键时照常落库(不被无条件剔除)
+  const other = public.getInsertStatement({ table: 'gm_data_003.sale', serialNoKey: 'x', price: 1 });
+  assert.ok(other.sql.includes('serialNoKey'), '非 room 表的同名列不应被剔除');
+});
+
 test('保留列防护:条件更新与新建同样剔除保留列,仅软删构造器放行 isDeleted', () => {
   const conditionStatement = public.getUpdateByConditionStatement({
     table: 'gm_data_000.sale',
