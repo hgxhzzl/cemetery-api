@@ -288,8 +288,9 @@ function requirePowerByAnyMenuName(...menuNames) {
 // 各页卡片列表(/room /canSale /parkTree /room?park=region= 等)仍按自身菜单严格校验 20261004 修改,
 // 名单已剔除 sale/buried/contacts/reserve(菜单 103102/103103/103105/103104 登记页已下线,菜单行本身不再下发,
 // 留在名单里只会变成一个永不命中的死项;详情取数靠墓位业务/墓位设置/各查询页菜单即可命中) 20261023 剔除 reserve,
+// 103108 管理费收款页也已下线(菜单行删除,取数由墓位业务菜单兼任),一并剔除 adminfee 20261203 调整,
 const DETAIL_PAGE_MENUS = [
-  'room', 'adminfee', 'transferOut',
+  'room', 'transferOut',
   'gravePlotBusiness', 'managementPeriod',
   'roomQuery', 'saleQuery', 'buriedQuery', 'adminfeeQuery', 'contactsQuery', 'transferOutQuery',
 ];

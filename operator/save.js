@@ -186,6 +186,13 @@ router.post('/password', async (req, res) => {
   if (idOperator === null) {
     return res.status(400).json({ error: 'idOperator参数错误!' });
   }
+  // 只能改本人密码(20261203):改密已从“操作人员”菜单权限解绑为仅需登录,
+  // 若仍任由 body 指定 idOperator,任一登录者都能对本租户他人反复试旧密码;
+  // token 里的 userId 就是 operator.idOperator,不一致直接拒绝(管理员重置他人密码走 /update 的 password 字段),
+  const tokenUserId = public.parseNumericParam(req.data && req.data.userId);
+  if (tokenUserId !== null && idOperator !== tokenUserId) {
+    return public.respondError(res, 403, '无权限:仅可修改本人密码!');
+  }
 
   // 先取出存储密码再比对:bcrypt哈希优先,兼容存量明文 20260915 安全改造,
   // phone 一并取出供新口令强度校验(不得等于登录手机号)复用,避免多一次回查 20261021 审查修复 中E,
