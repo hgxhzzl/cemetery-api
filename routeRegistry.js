@@ -66,10 +66,9 @@ const buriedQueryROutes = require('./buried/query');
 const transferOutQueryROutes = require('./transferOut/query');
 const transferOutSaveROutes = require('./transferOut/save');
 const transferOutDeleteROutes = require('./transferOut/delete');
-// 管理费收款路径
+// 管理费收款取数路径(旧独立‘管理费用收款’页 103108 已下线:
+// 新增/修改/删除改走 /api/gravePlotBusiness-{save,delete} 的 type=adminfee,本前缀仅保留取数) 20261203 调整,
 const adminfeeQueryROutes = require('./adminfee/query');
-const adminfeeSaveROutes = require('./adminfee/save');
-const adminfeeDeleteROutes = require('./adminfee/delete');
 // 墓位联系人取数路径(墓位联系登记页 103105 已于三轮下线,仅保留详情聚合取数),
 const contactsQueryROutes = require('./contacts/query');
 // 预定路径
@@ -80,6 +79,8 @@ const accountPowerSaveROutes = require('./accountPower/save');
 // 公用路径
 const userRoutes = require('./login');
 const menuROutes = require('./menu');
+// 推广站演示预约(免登录公开写口)20261130 新增
+const demoRequestROutes = require('./demoRequest/create');
 
 // 主键记录的区域归属校验作用域:room 表直查自身 region,其余业务表 JOIN room 取 region,
 // 表名/主键字段/入参名均为代码侧固定字符串(不接受请求输入),迁移注册表时逐字保留原口径,
@@ -89,7 +90,6 @@ const menuROutes = require('./menu');
 // 因此本道闸只封住绕过界面直调接口的跳区代录,正常操作零行为变化(审查修复 20261021 三轮 P1-2),
 const ownRoomScope = { table: 'room', idParam: 'idRoom' };
 const ownTransferOutScope = { table: 'transfer_out', idField: 'idTransfer', idParam: 'idTransfer' };
-const ownAdminfeeScope = { table: 'adminfee', idField: 'idAdminfee', idParam: 'idAdminfee' };
 
 // 守卫声明字段含义:
 //   menu         - 需具备该菜单的 useMenu(整前缀或 at 指定的子路径)
@@ -138,6 +138,15 @@ const ROUTES = [
     router: menuROutes,
     note: '菜单树:按当前身份过滤',
     guards: [{ at: '', loginOnly: true, reason: '菜单接口按登录身份过滤且免菜单权限,不含业务数据写口' }],
+  },
+  {
+    path: '/api/demo-request',
+    router: demoRequestROutes,
+    note: '推广站演示预约登记(免登录公开写口,仅向 gm_data_000.demo_request 写入线索,不读写任何租户业务数据)',
+    // 该前缀下只有一条 POST,访客通常尚未登录:没有上一层业务权限可依据,防刷由接口内按手机号窗口限流承担;
+    // 条目与 index.js 的 AUTH_EXEMPT_PATHS 必须成对维护:只加注册表不加豁免会 401,只加豁免不加注册表则启动体检报错,
+    loginOnlyWrites: '推广站面向未登录访客,表单提交本身就是获客入口,不存在上一层权限可依据;重复提交由接口内按手机号窗口限流拒绝',
+    guards: [{ at: '', loginOnly: true, reason: '推广页访客无账号,接口已在 index.js 的 AUTH_EXEMPT_PATHS 豁免,只接收演示预约线索' }],
   },
   {
     // 设备白名单接口(登记/列表/停用) 20260924 新增;原口径由 device.js 内部 requireAdmin 判定,
@@ -236,11 +245,16 @@ const ROUTES = [
   {
     path: '/api/operator-save',
     router: operatorSaveROutes,
-    note: '操作员新建/修改/重置密码/授权(功能级权限)',
+    note: '操作员新建/修改/授权(功能级权限);改密为本人自助,仅需登录',
+    // 改密(/password)是“登录用户改自己的密码”:原口径挂 operator.modify,普通操作员(只开墓位业务等业务菜单)
+    // 没有“操作人员”菜单权限,点“修改密码”恒 403“缺少该菜单操作权限”;接口内部已用旧密码 + 本人 + 租户
+    // 校验兜底,故此处只要求登录。管理员重置他人密码不走这里,而是 /update 的 password 字段 20261203 修复,
+    loginOnlyWrites:
+      '改密接口是登录用户修改本人密码的自助入口,权限依据是接口内的旧密码比对与本人/租户校验,不存在上一层菜单权限可依据',
     guards: [
       { at: '/insert', functionPower: { menu: 'operator', action: 'create' } },
       { at: '/update', functionPower: { menu: 'operator', action: 'modify' } },
-      { at: '/password', functionPower: { menu: 'operator', action: 'modify' } },
+      { at: '/password', loginOnly: true, reason: '改密是登录用户自助动作,旧密码与本人/租户校验在接口内完成,不应依赖“操作人员”菜单权限' },
       { at: '/power', functionPower: { menu: 'operator', action: 'power' } },
     ],
   },
@@ -460,27 +474,14 @@ const ROUTES = [
     guards: [{ at: '', functionPower: { menu: 'transferOut', action: 'delete' }, ownership: ownTransferOutScope }],
   },
 
-  // ==================== 管理费收款(菜单 104101) ====================
-  {
-    path: '/api/adminfee-save',
-    router: adminfeeSaveROutes,
-    note: '管理费收款新建/修改(功能级权限)',
-    guards: [
-      { at: '/insert', functionPower: { menu: 'adminfee', action: 'create' }, ownership: ownRoomScope },
-      { at: '/update', functionPower: { menu: 'adminfee', action: 'modify' }, ownership: ownRoomScope },
-    ],
-  },
+  // ==================== 管理费收款取数(旧页 103108 已下线) ====================
+  // 管理费的新增/修改/删除已迁入墓位业务卡片「管理期」入口,写操作统一走 /api/gravePlotBusiness-{save,delete}(body.type=adminfee),
+  // 菜单与功能权限挂在存活的「墓位业务」(103101),本前缀只服务墓位业务页记录列表与墓位详情聚合 20261203 调整,
   {
     path: '/api/adminfee-query',
     router: adminfeeQueryROutes,
-    note: '管理费记录取数',
-    guards: [{ at: '', menu: 'adminfee', queryDetail: true, ownership: ownRoomScope }],
-  },
-  {
-    path: '/api/adminfee-delete',
-    router: adminfeeDeleteROutes,
-    note: '管理费记录作废(功能级权限)',
-    guards: [{ at: '', functionPower: { menu: 'adminfee', action: 'delete' }, ownership: ownAdminfeeScope }],
+    note: '管理费记录取数(旧收款页已下线)',
+    guards: [{ at: '', menu: 'gravePlotBusiness', queryDetail: true, ownership: ownRoomScope }],
   },
 
   // ==================== 联系人取数(供墓位业务详情聚合与联系人查询页) ====================

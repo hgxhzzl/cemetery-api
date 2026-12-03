@@ -178,7 +178,7 @@ router.get('/', async (req, res) => {
         } catch (regionError) {
             console.warn('fetchOperatorRegions failed(菜单降级为不过滤):', req.data.userId, regionError.message);
         }
-        await rebuildRegionMenus(visibleMenuTree, req.data.dataBase, 'operate', ['gravePlotBusiness', 'transferOut', 'room', 'adminfee', 'managementPeriod'], operatorRegions);
+        await rebuildRegionMenus(visibleMenuTree, req.data.dataBase, 'operate', ['gravePlotBusiness', 'transferOut', 'room', 'managementPeriod'], operatorRegions);
         return public.respondList(res, visibleMenuTree);
     } catch (error) {
         return public.handleQueryError(res, error);

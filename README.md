@@ -50,6 +50,42 @@ npm run db:init:mysql
 
 后续如引入新的模板库结构变更，再按需新增幂等迁移脚本。
 
+### 20261203：下线管理费用收款页（存量库需执行一次）
+
+管理费用收款（103108）已由「墓位业务」（103101）卡片上的「管理期」入口承接（收款新增/修改/删除一并在该页完成），代码侧同步删除了 `/api/adminfee-save`、`/api/adminfee-delete`、`/api/adminfee-query/room` 与前端 `pages/adminfee` 页面（`/api/adminfee-query` 裸路径保留，墓位业务页记录列表与墓位详情聚合仍依赖它）。写操作改走 `/api/gravePlotBusiness-{save,delete}`（`body.type='adminfee'`），功能级动作沿用 103101 模板中的 `adminfee` 项。
+
+`menu` / `account_power` / `operator_power` 都是模板库 `gm_data_000` 里的全局表，**存量库执行一次即覆盖全部租户**：
+
+```sql
+-- 1) 给 103101 墓位业务模板补上 adminfee 功能行（保持与种子一致）
+UPDATE gm_data_000.menu
+   SET powerConfig = '{"sale":["create","modify","delete"],"buried":["create","modify","delete"],"contacts":["create","modify","delete"],"reserve":["create","modify","delete"],"adminfee":["create","modify","delete"],"certificate":["modify"],"remark":["modify"]}'
+ WHERE name = 'gravePlotBusiness';
+
+-- 2) 先迁移授权再删菜单：把原收款页（103108）已授予的管理费动作并入 103101 的 adminfee 键，
+--    仅处理 103101 已是白名单（powerConfig 非 NULL）的行；原 103108 为 NULL（全放行）时按三项补齐。
+--    NULL 行本身已全放行，无需处理；已存在 adminfee 授权的行不覆盖
+UPDATE gm_data_000.operator_power AS t
+  JOIN gm_data_000.operator_power AS s
+    ON s.idOperator = t.idOperator
+   AND s.idMenu = '103108'
+   SET t.powerConfig = JSON_SET(t.powerConfig, '$.adminfee',
+         COALESCE(JSON_EXTRACT(s.powerConfig, '$.adminfee'),
+                  JSON_OBJECT('actions', JSON_OBJECT('create', 1, 'modify', 1, 'delete', 1))))
+ WHERE t.idMenu = '103101'
+   AND t.powerConfig IS NOT NULL
+   AND JSON_EXTRACT(t.powerConfig, '$.adminfee.actions') IS NULL;
+
+-- 3) 删除已下线的 103108 菜单及其授权行
+DELETE FROM gm_data_000.menu           WHERE id     = '103108';
+DELETE FROM gm_data_000.account_power  WHERE idMenu = '103108';
+DELETE FROM gm_data_000.operator_power WHERE idMenu = '103108';
+```
+
+发布顺序同样是**先执行上面的 SQL，再（或同时）发前端**：否则已开通 103108 的租户会在侧边栏看到入口，点进去指向已删除的页面；而 103101 模板缺 `adminfee` 键时，`/api/gravePlotBusiness-save` 的 functionPower 守卫会解析不到功能键。`adminfee` 业务表与历史收款数据不受影响，继续由墓位业务页与 105103 管理费查询页读写。
+
+补充：若某操作员的 `operator_power.powerConfig` 不是 NULL（非 NULL 时按白名单逐键放行），需同时给该行补 `adminfee` 的 `create/modify/delete` 授权，否则其「管理期」入口只读；NULL 行不受影响（回退为 useMenu 全功能）。上面的步骤 2 自动按原 103108 授权迁移（原授权为全放行时补三项、原本只开了新建则只补新建），其他存量行可在「操作人员 → 权限配置」的功能矩阵里勾选“管理费”（行头与联系人同一张矩阵）补齐。执行后**重启后端**（启动时加载 `menu.powerConfig` 模板）。
+
 ### 20261021 三轮：下线销售/下葬/联系人登记页（存量库需执行一次）
 
 墓区销售（103102）、墓区下葬（103103）、墓位联系（103105）三个登记页已由「墓位业务」（103101）的购墓人/下葬者/联系人形态取代，代码侧同步删除了 `/api/{sale,buried,contacts}-save`、`/api/{sale,buried,contacts}-delete` 六个接口与对应前端页面（三个 `-query` 前缀保留，墓位业务详情聚合与查询统计页仍依赖它们）。

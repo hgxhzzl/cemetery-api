@@ -89,7 +89,6 @@ INSERT INTO `account_power` VALUES ('103101', 1, 1, 1, 1, 0, 0, 0, 'menu.gravePl
 INSERT INTO `account_power` VALUES ('103107', 1, 1, 1, 0, 0, 0, 0, 'menu.room', 'gm_data_000', 2, '', 'menu.roomDescribe');
 INSERT INTO `account_power` VALUES ('103106', 1, 1, 1, 1, 0, 0, 0, 'menu.transferOut', 'gm_data_000', 2, '', 'menu.transferOutDescribe');
 INSERT INTO `account_power` VALUES ('104100', 1, 0, 0, 0, 0, 0, 0, 'menu.fee', 'gm_data_000', 1, '', 'menu.feeDescribe');
-INSERT INTO `account_power` VALUES ('103108', 1, 1, 1, 1, 0, 0, 0, 'menu.admifee', 'gm_data_000', 2, '', 'menu.admifeeDescribe');
 INSERT INTO `account_power` VALUES ('103109', 1, 0, 1, 0, 0, 0, 0, 'menu.managementPeriod', 'gm_data_000', 2, '', 'menu.managementPeriodDescribe');
 INSERT INTO `account_power` VALUES ('105100', 1, 0, 0, 0, 0, 0, 0, 'menu.query', 'gm_data_000', 1, '', 'menu.queryDescribe');
 INSERT INTO `account_power` VALUES ('105101', 1, 0, 0, 0, 0, 0, 0, 'menu.saleQuery', 'gm_data_000', 2, '', 'menu.saleQueryDescribe');
@@ -163,7 +162,10 @@ INSERT INTO `menu` VALUES ('102104', 'operator', 'operator', '/operator/index', 
 INSERT INTO `menu` VALUES ('102105', 'receiptConfig', 'receiptConfig', '/receiptConfig/index', '', NULL, '102100', '收据配制', 'receipt Config', '{"receiptConfig":["setting"]}');
 INSERT INTO `menu` VALUES ('102106', 'cardColor', 'cardColor', '/cardColor/index', '', NULL, '102100', '卡片颜色', 'Card Colors', '{"cardColor":["setting"]}');
 INSERT INTO `menu` VALUES ('103100', '/operate', 'operate', 'LAYOUT', '/operate/base', 'assignment', '0', '墓区业务', 'Cemetery Business', NULL);
-INSERT INTO `menu` VALUES ('103101', 'gravePlotBusiness', 'gravePlotBusiness', '/gravePlotBusiness/index', '', NULL, '103100', '墓位业务', 'Grave Plot Business', '{"sale":["create","modify","delete"],"buried":["create","modify","delete"],"contacts":["create","modify","delete"],"reserve":["create","modify","delete"],"certificate":["modify"],"remark":["modify"]}');
+INSERT INTO `menu` VALUES ('103101', 'gravePlotBusiness', 'gravePlotBusiness', '/gravePlotBusiness/index', '', NULL, '103100', '墓位业务', 'Grave Plot Business', '{"sale":["create","modify","delete"],"buried":["create","modify","delete"],"contacts":["create","modify","delete"],"reserve":["create","modify","delete"],"adminfee":["create","modify","delete"],"certificate":["modify"],"remark":["modify"]}');
+-- 103101 的 adminfee（管理费）由卡片「管理期」入口承接：旧独立「管理费用收款」页 103108 已下线，
+-- 新增/修改/删除改走 /api/gravePlotBusiness-{save,delete}(body.type=adminfee)，
+-- 存量库执行 README「下线管理费用收款页」小节的三条 DELETE 与模板补齐 SQL 20261203 新增,
 -- 103101 的 certificate（安葬证设置）只保留 modify：首次保存也走修改入口（后端 update 在 idCert=0 时回落到插入），
 -- 权限页不再提供“新建”勾选；存量库执行 npm run db:remove-certificate-create 清理模板与已授权行 20261023 调整,
 -- 103101 的 business（默认业务形态）功能键已于 20261023 从模板移除：该形态在前端没有入口、也没有任何可配按钮，
@@ -175,7 +177,8 @@ INSERT INTO `menu` VALUES ('103107', 'room', 'room', '/room/index', '', NULL, '1
 -- 功能级动作沿用上文 103101 菜单模板中的 reserve 项),对应写接口与前端页面同步删除,不要再把这行菜单加回,
 INSERT INTO `menu` VALUES ('103106', 'transferOut', 'transferOut', '/transferOut/index', '', NULL, '103100', '墓位迁出', 'Plot Transfer Out', '{"transferOut":["create","modify","delete"]}');
 INSERT INTO `menu` VALUES ('104100', '/fee', 'fee', 'LAYOUT', '/fee/base', '\r\nalarm-add', '0', '收费管理', 'Fee Management', NULL);
-INSERT INTO `menu` VALUES ('103108', 'adminfee', 'adminfee', '/adminfee/index', '', NULL, '103100', '管理费用收款', 'Admin Fee Collection', '{"adminfee":["create","modify","delete"]}');
+-- 103108 管理费用收款 已于 20261203 下线(新增/修改/删除由 103101 墓位业务的「管理期」入口承接,
+-- 功能级动作沿用上文 103101 菜单模板中的 adminfee 项),对应写接口与前端页面同步删除,不要再把这行菜单加回,
 INSERT INTO `menu` VALUES ('103109', 'managementPeriod', 'managementPeriod', '/managementPeriod/index', '', NULL, '103100', '管理期限维护', 'Management Period', '{"managementPeriod":["modify"]}');
 INSERT INTO `menu` VALUES ('105100', '/query', 'query', 'LAYOUT', '/query/base', '\r\nalarm-add', '0', '查询统计', 'Query Statistics', NULL);
 INSERT INTO `menu` VALUES ('105101', 'saleQuery', 'saleQuery', '/saleQuery/index', '', '\r\n', '105100', '墓区销售查询', 'Cemetery Sale Query', NULL);
@@ -245,7 +248,6 @@ INSERT INTO `operator_power` VALUES (100008, 1000, '103100', 1, NULL);
 INSERT INTO `operator_power` VALUES (100009, 1000, '103107', 1, NULL);
 INSERT INTO `operator_power` VALUES (100014, 1000, '103106', 1, NULL);
 INSERT INTO `operator_power` VALUES (100015, 1000, '104100', 1, NULL);
-INSERT INTO `operator_power` VALUES (100016, 1000, '103108', 1, NULL);
 INSERT INTO `operator_power` VALUES (100017, 1000, '103109', 1, NULL);
 INSERT INTO `operator_power` VALUES (100018, 1000, '105100', 1, NULL);
 INSERT INTO `operator_power` VALUES (100019, 1000, '105101', 1, NULL);
@@ -567,6 +569,26 @@ CREATE TABLE `login_session` (
   `updateTime` datetime DEFAULT NULL COMMENT '更新时间',
   PRIMARY KEY (`phone`) USING BTREE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 ROW_FORMAT=DYNAMIC COMMENT='登录态会话表';
+
+-- ----------------------------
+-- Table structure for demo_request
+-- ----------------------------
+-- 推广站演示预约线索:全局表,不复制到租户库(createDataBase 只按模板库复制业务表);
+-- 启动时 demoRequest/table.js 另有等价 CREATE TABLE IF NOT EXISTS 兜底,存量库不导 SQL 也能用 20261130 新增
+DROP TABLE IF EXISTS `demo_request`;
+CREATE TABLE `demo_request` (
+  `idDemoRequest` int NOT NULL AUTO_INCREMENT COMMENT '预约ID',
+  `cemeteryName` varchar(50) NOT NULL COMMENT '墓园名称',
+  `contactName` varchar(20) NOT NULL COMMENT '联系人姓名',
+  `phone` varchar(11) NOT NULL COMMENT '联系手机号',
+  `region` varchar(50) DEFAULT '' COMMENT '所在地区',
+  `remark` varchar(200) DEFAULT '' COMMENT '需求说明',
+  `source` varchar(20) DEFAULT 'site' COMMENT '线索来源页:site=推广站',
+  `ip` varchar(45) DEFAULT '' COMMENT '提交来源IP(反代未开trust proxy时可能为127.0.0.1,仅作参考)',
+  `createDate` datetime DEFAULT NULL COMMENT '提交时间',
+  PRIMARY KEY (`idDemoRequest`),
+  KEY `idx_demo_request_phone` (`phone`, `createDate`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 ROW_FORMAT=DYNAMIC COMMENT='推广站演示预约登记表';
 
 -- ----------------------------
 -- Table structure for device

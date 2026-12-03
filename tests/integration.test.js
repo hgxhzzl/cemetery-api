@@ -171,16 +171,22 @@ test('room/save update: 范围修改超过上限时 400 且不发任何语句', 
   }
 });
 
-// 上限内的范围修改仍照常执行(防止把守卫改成“一刷子全拦”),
-test('room/save update: 上限内的范围修改发出单条条件 UPDATE', async () => {
-  const calls = [];
-  database.setPoolForTesting({
-    async query(sql, params) {
-      calls.push({ sql, params });
-      // 写操作按 OkPacket 形状回包(范围内 2×2=4 个墓位全部更新),
-      return [{ affectedRows: 4 }];
-    },
+// 上限内的范围修改照常执行，且「修改即补建」(20261203):已有坐标走一条 UPDATE，
+// 缺失坐标复用新建的补建实现，回包区分 updated/created(防止把守卫改成“一刷子全拦”)，
+test('room/save update: 已有记录更新且缺失坐标补建，回包区分 updated/created', async () => {
+  const mockPool = createMockPool({
+    routes: [
+      [
+        'select yNum, xNum from gm_data_001.room',
+        [
+          { yNum: 1, xNum: 1 },
+          { yNum: 1, xNum: 2 },
+          { yNum: 2, xNum: 1 },
+        ],
+      ],
+    ],
   });
+  database.setPoolForTesting(mockPool);
 
   const roomSave = require('../room/save');
   const { server, base } = startServer(roomSave, '/api/room-save');
@@ -188,13 +194,160 @@ test('room/save update: 上限内的范围修改发出单条条件 UPDATE', asyn
     const response = await fetch(`${base}/api/room-save/update`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ modify: '2', region: '福东', park: '一园', yNum: 1, yNumTo: 2, xNum: 1, xNumTo: 2, remark: '统一备注' }),
+      body: JSON.stringify({
+        modify: '2',
+        region: '福东',
+        park: '一园',
+        yNum: 1,
+        yNumTo: 2,
+        xNum: 1,
+        xNumTo: 2,
+        roomType: 'statusType.roomTypeEnum.double',
+        price: 20000,
+        remark: '统一备注',
+      }),
     });
     assert.strictEqual(response.status, 200);
-    assert.strictEqual(calls.length, 1, '范围修改应是一条语句而非逐行更新');
-    assert.ok(calls[0].sql.startsWith('update gm_data_001.room set'));
-    assert.ok(calls[0].sql.includes('xNum >= ? and xNum <= ? and yNum >= ? and yNum <= ? and region = ? and park = ?'));
-    assert.ok(!calls[0].sql.includes('xyNumber'), '多条修改不得覆写统一编号');
+    const body = await response.json();
+    assert.strictEqual(body.affectedRows, 4, '影响行数应为 3 个更新 + 1 个补建');
+    assert.deepStrictEqual(body.data, { affectedRows: 4, updated: 3, created: 1 }, '回包应区分更新与补建数量');
+
+    // 1) 占用判定在事务内锁读，口径与批量建位一致
+    const lock = mockPool.calls.find((call) => call.sql.includes('select yNum, xNum from gm_data_001.room'));
+    assert.ok(lock, '应在事务内读范围内已有坐标');
+    assert.ok(lock.sql.includes('for update'), '读已有坐标应加行锁');
+    assert.ok(lock.sql.includes('isDeleted = 0'), '已软删坐标应视为空位');
+    assert.ok(lock.sql.includes("transferOutStatus <> 'statusType.transferOutStatusEnum.out'"), '已迁出坐标应视为空位');
+
+    // 2) 已有记录仅一条范围 UPDATE，且条件与占用判定同源
+    const updates = mockPool.calls.filter((call) => call.sql.startsWith('update gm_data_001.room set'));
+    assert.strictEqual(updates.length, 1, '范围修改应是一条语句而非逐行更新');
+    assert.ok(updates[0].sql.includes('xNum >= ? and xNum <= ? and yNum >= ? and yNum <= ? and region = ? and park = ?'));
+    assert.ok(updates[0].sql.includes('isDeleted = 0'), '已软删行不应被范围修改误改');
+    assert.ok(!updates[0].sql.includes('xyNumber'), '多条修改不得覆写统一编号');
+    assert.ok(!updates[0].sql.includes('serialNo'), '多条修改不得把同一区内编号写给全部行(唯一索引)');
+
+    // 3) 缺失坐标合并为一条多值 INSERT，模板沿用本次提交字段
+    const inserts = mockPool.calls.filter((call) => call.sql.includes('insert into gm_data_001.room'));
+    assert.strictEqual(inserts.length, 1, '缺失坐标应合并为一条多值 INSERT');
+    const cols = inserts[0].sql
+      .slice(inserts[0].sql.indexOf('(') + 1, inserts[0].sql.indexOf(')'))
+      .split(',')
+      .map((item) => item.trim());
+    assert.deepStrictEqual(
+      [inserts[0].params[cols.indexOf('yNum')], inserts[0].params[cols.indexOf('xNum')]],
+      [2, 2],
+      '只应补建范围内缺失的 2排2号',
+    );
+    assert.strictEqual(inserts[0].params[cols.indexOf('xyNumber')], '2排2号', '补建行应自动生成 排号+号 编号');
+    assert.strictEqual(inserts[0].params[cols.indexOf('remark')], '统一备注', '补建行应沿用本次提交的字段值');
+    assert.ok(!cols.includes('serialNoKey') && !cols.includes('coordKey'), '补建列清单不得包含生成列');
+    assert.ok(!cols.includes('serialNo'), '补建行不写区内编号(多行共号会撞唯一索引)');
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 用户场景回归(20261203):先建 1-2 排 1-4 号共 8 个，再按 1-3 排 1-6 号多条修改，
+// 应更新 8 个旧墓位并补建 10 个(1-2 排 5-6 号 4 个 + 3 排 1-6 号 6 个)，
+test('room/save update: 8 个存量 + 10 个空位的范围修改按坐标补齐', async () => {
+  const existing = [];
+  for (let y = 1; y <= 2; y++) {
+    for (let x = 1; x <= 4; x++) {
+      existing.push({ yNum: y, xNum: x });
+    }
+  }
+  const mockPool = createMockPool({ routes: [['select yNum, xNum from gm_data_001.room', existing]] });
+  database.setPoolForTesting(mockPool);
+
+  const roomSave = require('../room/save');
+  const { server, base } = startServer(roomSave, '/api/room-save');
+  try {
+    const response = await fetch(`${base}/api/room-save/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        modify: '2',
+        region: '福东',
+        park: '宝安',
+        yNum: 1,
+        yNumTo: 3,
+        xNum: 1,
+        xNumTo: 6,
+        roomType: 'statusType.roomTypeEnum.double',
+        price: 20000,
+      }),
+    });
+    assert.strictEqual(response.status, 200);
+    const body = await response.json();
+    assert.deepStrictEqual(
+      body.data,
+      { affectedRows: 18, updated: 8, created: 10 },
+      '3×6 范围内应更新 8 个旧墓位并补建 10 个',
+    );
+
+    const insert = mockPool.calls.find((call) => call.sql.includes('insert into gm_data_001.room'));
+    assert.ok(insert, '空位应补建');
+    const cols = insert.sql
+      .slice(insert.sql.indexOf('(') + 1, insert.sql.indexOf(')'))
+      .split(',')
+      .map((item) => item.trim());
+    const coords = [];
+    for (let offset = 0; offset < insert.params.length; offset += cols.length) {
+      coords.push(`${insert.params[offset + cols.indexOf('yNum')]}:${insert.params[offset + cols.indexOf('xNum')]}`);
+    }
+    assert.deepStrictEqual(coords.sort(), ['1:5', '1:6', '2:5', '2:6', '3:1', '3:2', '3:3', '3:4', '3:5', '3:6']);
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 生成列不得进 SET/INSERT 列清单(20261203 修复):前端「修改墓位」先把列表整行写进 formData 再原样回传,
+// 而 serialNoKey/coordKey 是 room 的两个 VIRTUAL 生成列,进 SET 即 3105 报表不存在列,
+// 表现为多选范围修改恒 500(mock 池不校验列名,只能靠反向列名断言发现),
+test('room/save update: 整行回传的生成列 serialNoKey/coordKey 不进 SET 与补建列清单', async () => {
+  const mockPool = createMockPool({
+    routes: [['select yNum, xNum from gm_data_001.room', [{ yNum: 6, xNum: 1 }]]],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const roomSave = require('../room/save');
+  const { server, base } = startServer(roomSave, '/api/room-save');
+  try {
+    const response = await fetch(`${base}/api/room-save/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        modify: '2',
+        idRoom: 1000001,
+        region: '福东',
+        park: '宝安',
+        yNum: 6,
+        yNumTo: 6,
+        xNum: 1,
+        xNumTo: 2,
+        roomType: 'statusType.roomTypeEnum.double',
+        serialNo: 'A-1',
+        // 列表接口原样返回的两个生成列,前端会跟着 formData 一起提交
+        serialNoKey: null,
+        coordKey: '福东|宝安|4|6',
+        operator: '张测试',
+      }),
+    });
+    assert.strictEqual(response.status, 200);
+    const body = await response.json();
+    assert.deepStrictEqual(body.data, { affectedRows: 2, updated: 1, created: 1 }, '1 个已有 + 1 个补建');
+
+    const update = mockPool.calls.find((call) => call.sql.includes('gm_data_001.room set'));
+    assert.ok(update, '应发出墓位范围更新语句');
+    assert.ok(!/serialNoKey|coordKey/.test(update.sql), `SET 不得包含生成列,实际: ${update.sql}`);
+    assert.ok(update.sql.includes('roomType ='), '业务列 roomType 应正常落库');
+
+    const insert = mockPool.calls.find((call) => call.sql.includes('insert into gm_data_001.room'));
+    assert.ok(insert, '缺失坐标应补建');
+    assert.ok(!/serialNoKey|coordKey|serialNo/.test(insert.sql), `补建列清单不得包含生成列或区内编号,实际: ${insert.sql}`);
   } finally {
     server.close();
     database.resetPoolForTesting();
@@ -477,6 +630,29 @@ test('operator/password: 改密成功后作废该手机号的活跃登录态', a
     const revoke = mockPool.calls.find((call) => call.sql.includes('DELETE FROM gm_data_000.login_session'));
     assert.ok(revoke, '应作废旧的活跃登录态');
     assert.ok(revoke.params.includes('13900139000'), '按库中取出的 phone 删除,而不是客户端提交值');
+  } finally {
+    server.close();
+  }
+});
+
+// 改密只能改本人:改密已从“操作人员”菜单权限解绑为仅需登录,若仍按 body 的 idOperator 定位,
+// 任一登录者都能对本租户他人反复试旧密码 20261203 新增,
+test('operator/password: token 身份与 body 的 idOperator 不一致时 403', async () => {
+  const mockPool = createMockPool([]);
+  database.setPoolForTesting(mockPool);
+
+  const operatorSave = require('../operator/save');
+  const { server, base } = startServer(operatorSave, '/api/operator-save', { userId: 1001 });
+  try {
+    const response = await fetch(`${base}/api/operator-save/password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idOperator: 1002, oldPassword: 'x', newPassword: 'whatever-123' }),
+    });
+    assert.strictEqual(response.status, 403);
+    const body = await response.json();
+    assert.ok(String(body.error).includes('仅可修改本人密码'), `拒绝原因应说明只能改本人:${body.error}`);
+    assert.strictEqual(mockPool.calls.length, 0, '越权请求不应再查库比对旧密码');
   } finally {
     server.close();
   }
@@ -951,31 +1127,62 @@ test('transferOut/delete: 软删迁出 + 无剩余活动记录时墓位回置未
   }
 });
 
-test('adminfee/delete: 软删收款 + 按剩余活动记录重算管理费结束日期,同一事务', async () => {
-  const mockPool = createMockPool([{ idRoom: '1000001' }]);
+test('gravePlotBusiness/delete(type=adminfee): 校验归属后软删收款 + 删后重排管理期限,同一事务', async () => {
+  // 首条按 idAdminfee 取归属墓位;链首从活动下葬日取;剩余活动收款行为空(删后无收款)
+  const mockPool = createMockPool({
+    routes: [
+      ['select idRoom from gm_data_001.adminfee', [{ idRoom: '1000001' }]],
+      ['from gm_data_001.adminfee', []],
+      ['from gm_data_001.buried', [{ minBurial: '2020-01-01' }]],
+    ],
+  });
   database.setPoolForTesting(mockPool);
 
-  const adminfeeDelete = require('../adminfee/delete');
-  const { server, base } = startServer(adminfeeDelete, '/api/adminfee-delete');
+  // 管理费 CRUD 已从旧独立收款页迁入墓位业务写接口(type=adminfee) 20261203 调整,
+  const gravePlotBusinessDelete = require('../gravePlotBusiness/delete');
+  const { server, base } = startServer(gravePlotBusinessDelete, '/api/gravePlotBusiness-delete');
   try {
-    const response = await fetch(`${base}/api/adminfee-delete`, {
+    const response = await fetch(`${base}/api/gravePlotBusiness-delete`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idAdminfee: 9 }),
+      body: JSON.stringify({ type: 'adminfee', idRoom: 1000001, idAdminfee: 9 }),
     });
     assert.strictEqual(response.status, 200);
     const body = await response.json();
     assert.strictEqual(body.code, 0);
 
     const calls = mockPool.calls;
-    // 1. 先取收款记录所属墓位
+    // 1. 先取收款记录所属墓位做归属校验
     assert.ok(calls[0].sql.includes('select idRoom from gm_data_001.adminfee'));
     // 2. 软删收款记录(idAdminfee 参数化,值以字符串形式传递)
     assert.ok(calls.some((call) => call.sql.includes('gm_data_001.adminfee set') && call.params.includes('9')));
-    // 3. 结束日期按剩余活动记录重算(coalesce 无剩余时回退开始日期)
-    const endDateUpdate = calls.find((call) => call.sql.includes('coalesce') && call.sql.includes('startDate'));
-    assert.ok(endDateUpdate);
-    assert.ok(endDateUpdate.params.includes('1000001'));
+    // 3. 删后按剩余活动记录重排管理期限(无剩余 + 有下葬锤点 → startDate/endDate = 锤点)
+    const periodUpdate = calls.find(
+      (call) => call.sql.includes('gm_data_001.room set startDate = ?, endDate = ?') && call.params.includes('2020-01-01'),
+    );
+    assert.ok(periodUpdate);
+  } finally {
+    server.close();
+  }
+});
+
+test('gravePlotBusiness/delete(type=adminfee): 收款记录不属于该墓位时 400 且不写库', async () => {
+  // 记录实际归属 1000002,与 body.idRoom=1000001 不符
+  const mockPool = createMockPool([{ idRoom: '1000002' }]);
+  database.setPoolForTesting(mockPool);
+
+  const gravePlotBusinessDelete = require('../gravePlotBusiness/delete');
+  const { server, base } = startServer(gravePlotBusinessDelete, '/api/gravePlotBusiness-delete');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'adminfee', idRoom: 1000001, idAdminfee: 9 }),
+    });
+    assert.strictEqual(response.status, 400);
+    // 只发生了归属查询,没有任何 Update/Delete 写入
+    assert.strictEqual(mockPool.calls.length, 1);
+    assert.ok(!mockPool.calls.some((call) => /update |delete from/i.test(call.sql)));
   } finally {
     server.close();
   }
@@ -1741,7 +1948,7 @@ test('P1-3 详情聚合: 缺 idRoom、非数值 idRoom 与非 GET 请求都不�
     const powerCalls = calls.filter((call) => String(call.sql).includes('operator_power')).map((call) => call.params.slice(1));
     assert.strictEqual(powerCalls.length, 2, '严格口径命中缓存只打一次,详情口径另打一次');
     assert.ok(powerCalls.some((names) => names.length === 1 && names[0] === 'buriedQuery'), '拦截请求应按单菜单 buriedQuery 判定');
-    assert.ok(powerCalls.some((names) => names.length > 10), '放行请求应按详情页菜单全集判定');
+    assert.ok(powerCalls.some((names) => names.length >= 10), '放行请求应按详情页菜单全集判定');
   } finally {
     server.close();
   }

@@ -9,6 +9,8 @@ module.exports = router;
 // type=buried 落 buried 表(锚定管理费日期/置已下葬/deceased 聚合/联系人同步,同下葬页登记),
 // type=certificate 落 burial_cert 表(安葬证设置,仅本表不联动),
 // type=remark 直接更新 room.remark(墓位备注,仅本列不联动),
+// type=adminfee 落 adminfee 表(管理费收款,旧独立收款页下线后由卡片“管理期”入口承接,
+// 整链重排起止日期并同步 room.startDate/endDate、同步付款人联系人) 20261203 迁移,
 // 默认落 graveplotbusiness 本业务表 20260923 修改 20260927 修改 20261002 修改,
 
 // 联系人同步口径统一复用 public.buildContactsSyncStatements(与下葬/收管理费页同源),
@@ -312,6 +314,100 @@ router.post('/insert', async (req, res) => {
 
     const sql = public.getInsertStatement(req.body);
     return public.Transaction([sql], res);
+  }
+
+  // 管理费形态:落 adminfee 表(原 adminfee/save.js 新建逻辑整体迁入,旧独立收款页与 /api/adminfee-save 已下线) 20261203 迁移,
+  // 收款前置校验:缴费年限须大于 0;且该墓位已有活动下葬记录(管理费锚定首次下葬,与删除/重排口径一致),
+  if (type === 'adminfee') {
+    const termYearsNum = Number(req.body.termYears);
+    if (!Number.isFinite(termYearsNum) || termYearsNum <= 0) {
+      return res.status(400).json({ error: '缴费年限必须大于0，请重新填写!' });
+    }
+    try {
+      const hasBurial = await public.hasActiveBurial(req.data.dataBase, idRoom);
+      if (!hasBurial) {
+        return res.status(400).json({ error: '该墓位尚无下葬记录，请先登记下葬后再收取管理费!' });
+      }
+    } catch (error) {
+      return public.handleQueryError(res, error);
+    }
+
+    // 联系人同步所需值:付款人/电话/身份证号(库列原始拼写 payePrhone),浅拷贝语句函数不变更 req.body,此处先捕获 20261017 新增,
+    const contactsName = req.body.payer;
+    const contactsPhone = req.body.payePrhone;
+    const contactsIDCard = req.body.payerIDCard;
+
+    req.body.table = req.data.dataBase + '.adminfee';
+    req.body.operator = req.data.userName;
+    // idAdminfee 为自增主键,新建时剔除,由数据库自增 20260910 修改
+    delete req.body.idAdminfee;
+
+    const sqlList = [];
+    // 期限链式顺延:已有活动记录 + 本次新增(创建日期最新恒为链尾)一并计算,
+    // 本条起止日期以链值覆盖后再写库,历史记录偏离链值的一并出更新语句 20261018 新增,
+    // 链首日期与活动收款行的读取、本条起止日期的计算与落库一并收进同一事务(先锁墓位行) 20261021 审查修复中C,
+    const bodyStartDate = req.body.startDate;
+    sqlList.push(async (conn) => {
+      await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
+      const anchorDay = await public.findFeePeriodAnchorWith(conn, req.data.dataBase, idRoom, bodyStartDate);
+      const existingRows = anchorDay
+        ? await public.listActiveFeeRowsWith(conn, req.data.dataBase, idRoom)
+        : null;
+      // 浅拷贝后按链值覆盖起止日期,不回写 req.body(后续联系人同步等仍按原始提交取值)
+      const payload = { ...req.body };
+
+      if (!anchorDay) {
+        // 无链首兜底(room 与本条均无开始日,理论上前端已必填不会出现)：维持旧口径直写 20261018 补充,
+        await public.execWith(conn, [
+          public.getInsertStatement(payload),
+          {
+            sql: `update ${req.data.dataBase}.room set startDate = coalesce(startDate, ?), endDate = ? where idRoom = ?`,
+            params: [payload.startDate ?? null, payload.endDate ?? null, idRoom],
+          },
+        ]);
+        return;
+      }
+
+      const pending = { pendingInsert: true, termYears: payload.termYears, endDate: payload.endDate };
+      const { targets, tailDate } = public.computeFeePeriodCascade(anchorDay, [...(existingRows || []), pending]);
+      const mine = targets[targets.length - 1];
+      payload.startDate = mine.startDate;
+      payload.endDate = mine.endDate;
+      const statements = [];
+      targets.slice(0, -1).forEach(({ row, startDate: startStr, endDate: endStr }) => {
+        if (public.feeDayStr(row.startDate) !== startStr || public.feeDayStr(row.endDate) !== endStr) {
+          statements.push(public.getUpdateByIdStatement({
+            table: req.data.dataBase + '.adminfee',
+            idfield: 'idAdminfee',
+            idvalue: row.idAdminfee,
+            startDate: startStr,
+            endDate: endStr,
+            operator: req.data.userName,
+          }));
+        }
+      });
+      statements.push(public.getInsertStatement(payload));
+      statements.push({
+        sql: `update ${req.data.dataBase}.room set startDate = coalesce((select min(burialDate) from ${req.data.dataBase}.buried where idRoom = ? and isDeleted = 0), startDate, ?), endDate = ? where idRoom = ?`,
+        params: [idRoom, public.fmtFeeDay(anchorDay), tailDate, idRoom],
+      });
+      await public.execWith(conn, statements);
+    });
+
+    // 联系人同步:按 名/电话 匹配活动联系人执行新增/更新,并同步 room.contacts 聚合(口径同下葬形态) 20261017 新增,
+    sqlList.push(async (conn) => {
+      const contactsStatements = await public.buildContactsSyncStatements(
+        req.data.dataBase, idRoom, contactsName, contactsPhone, contactsIDCard, req.data.userName, conn,
+      );
+      if (contactsStatements.length === 0) {
+        return 0;
+      }
+      const affected = await public.execWith(conn, contactsStatements);
+      await public.execWith(conn, [public.getRoomContactsSyncSql(req.data.dataBase, idRoom)]);
+      return affected;
+    });
+
+    return public.Transaction(sqlList, res);
   }
 
   // 默认(业务形态):仅插入本业务表,不联动 room 状态与 contacts 20260923 新增,
@@ -687,6 +783,118 @@ router.post('/update', async (req, res) => {
 
     const statement = public.getUpdateByIdStatement(req.body);
     return public.Transaction([statement], res);
+  }
+
+  // 管理费形态:按 idAdminfee 更新选中的收款记录(原 adminfee/save.js 修改逻辑整体迁入) 20261203 迁移,
+  // 缴费年限同样须大于 0;起止日期完全交给链重排,不依赖 body 旧值,
+  if (type === 'adminfee') {
+    const idAdminfee = public.parseNumericParam(req.body.idAdminfee);
+    const idRoom = public.parseNumericParam(req.body.idRoom);
+    if (idAdminfee === null) {
+      return res.status(400).json({ error: 'idAdminfee参数错误!' });
+    }
+    if (idRoom === null) {
+      return res.status(400).json({ error: 'idRoom参数错误!' });
+    }
+
+    const termYearsNum = Number(req.body.termYears);
+    if (!Number.isFinite(termYearsNum) || termYearsNum <= 0) {
+      return res.status(400).json({ error: '缴费年限必须大于0，请重新填写!' });
+    }
+
+    // 归属校验:收款记录必须属于本次提交的墓位,防止借他区/他墓位的 idAdminfee 越权改写 20261203 新增,
+    try {
+      const ownerRows = await pool.query(
+        `select idRoom from ${req.data.dataBase}.adminfee where idAdminfee = ? and isDeleted = 0 limit 1`,
+        [idAdminfee],
+      );
+      const ownerIdRoom = ownerRows && ownerRows.length > 0 ? public.parseNumericParam(ownerRows[0].idRoom) : null;
+      if (ownerIdRoom !== idRoom) {
+        return res.status(400).json({ error: 'idAdminfee参数错误!' });
+      }
+    } catch (error) {
+      return public.handleQueryError(res, error);
+    }
+
+    // 联系人同步所需值:付款人/电话/身份证号(库列原始拼写 payePrhone),浅拷贝语句函数不变更 req.body,此处先捕获 20261017 新增,
+    const contactsName = req.body.payer;
+    const contactsPhone = req.body.payePrhone;
+    const contactsIDCard = req.body.payerIDCard;
+
+    req.body.table = req.data.dataBase + '.adminfee';
+    req.body.operator = req.data.userName;
+    req.body.idfield = 'idAdminfee';
+    req.body.idvalue = idAdminfee;
+    // idAdminfee 作为 where 条件,从 SET 子句剔除 20260910 修改
+    delete req.body.idAdminfee;
+
+    const sqlList = [];
+    // 期限链式顺延(同新建):本条年限以本次提交新值参与计算(库中旧行尚未更新),
+    // 整链重排与本条更新一并收进同一事务(先锁墓位行) 20261018 新增 20261021 审查修复中C,
+    const bodyStartDate = req.body.startDate;
+    sqlList.push(async (conn) => {
+      await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
+      const anchorDay = await public.findFeePeriodAnchorWith(conn, req.data.dataBase, idRoom, bodyStartDate);
+      const existingRows = anchorDay
+        ? await public.listActiveFeeRowsWith(conn, req.data.dataBase, idRoom)
+        : null;
+
+      if (!anchorDay) {
+        // 无链首兜底：维持旧口径——按 body 直写并覆盖 room.endDate 20261018 补充,
+        await public.execWith(conn, [
+          public.getUpdateByIdStatement(req.body),
+          {
+            sql: `update ${req.data.dataBase}.room set startDate = coalesce(startDate, ?), endDate = ? where idRoom = ?`,
+            params: [req.body.startDate ?? null, req.body.endDate ?? null, idRoom],
+          },
+        ]);
+        return;
+      }
+
+      const mineRow = (existingRows || []).find((item) => String(item.idAdminfee) === String(idAdminfee));
+      if (mineRow) {
+        mineRow.termYears = req.body.termYears;
+      }
+      const { targets, tailDate } = public.computeFeePeriodCascade(anchorDay, existingRows || []);
+      const statements = [];
+      targets.forEach(({ row, startDate: startStr, endDate: endStr }) => {
+        if (public.feeDayStr(row.startDate) !== startStr || public.feeDayStr(row.endDate) !== endStr) {
+          statements.push(public.getUpdateByIdStatement({
+            table: req.data.dataBase + '.adminfee',
+            idfield: 'idAdminfee',
+            idvalue: row.idAdminfee,
+            startDate: startStr,
+            endDate: endStr,
+            operator: req.data.userName,
+          }));
+        }
+      });
+      // 浅拷贝后剔除日期:起止已完全由链重排接管,不依赖 body 旧值(不回写 req.body,保留无链首分支的原始语义)
+      const payload = { ...req.body };
+      delete payload.startDate;
+      delete payload.endDate;
+      statements.push(public.getUpdateByIdStatement(payload));
+      statements.push({
+        sql: `update ${req.data.dataBase}.room set startDate = coalesce((select min(burialDate) from ${req.data.dataBase}.buried where idRoom = ? and isDeleted = 0), startDate, ?), endDate = ? where idRoom = ?`,
+        params: [idRoom, public.fmtFeeDay(anchorDay), tailDate, idRoom],
+      });
+      await public.execWith(conn, statements);
+    });
+
+    // 联系人同步:按 名/电话 匹配活动联系人执行新增/更新,并同步 room.contacts 聚合(口径同下葬形态) 20261017 新增,
+    sqlList.push(async (conn) => {
+      const contactsStatements = await public.buildContactsSyncStatements(
+        req.data.dataBase, idRoom, contactsName, contactsPhone, contactsIDCard, req.data.userName, conn,
+      );
+      if (contactsStatements.length === 0) {
+        return 0;
+      }
+      const affected = await public.execWith(conn, contactsStatements);
+      await public.execWith(conn, [public.getRoomContactsSyncSql(req.data.dataBase, idRoom)]);
+      return affected;
+    });
+
+    return public.Transaction(sqlList, res);
   }
 
   // 默认(业务形态):仅更新本业务表 20260923 新增,

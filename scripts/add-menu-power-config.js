@@ -34,6 +34,8 @@ const MENU_POWER_TEMPLATES = {
     buried: ['create', 'modify', 'delete'],
     contacts: ['create', 'modify', 'delete'],
     reserve: ['create', 'modify', 'delete'],
+    // 管理费收款：旧独立「管理费用收款」页 103108 下线，新增/修改/删除由卡片「管理期」入口承接 20261203 新增,
+    adminfee: ['create', 'modify', 'delete'],
     // 安葬证设置只保留 modify：首次保存也走修改入口，权限页不再提供“新建”勾选 20261023 调整,
     certificate: ['modify'],
     remark: ['modify'],
@@ -41,7 +43,6 @@ const MENU_POWER_TEMPLATES = {
   },
   room: { room: ['create'] },
   transferOut: { transferOut: ['create', 'modify', 'delete'] },
-  adminfee: { adminfee: ['create', 'modify', 'delete'] },
   managementPeriod: { managementPeriod: ['modify'] },
 };
 

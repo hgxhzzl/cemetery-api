@@ -69,7 +69,8 @@ test('routeRegistry: 注册表体检零违规(每个接口都已登记守卫口�
   const violations = routeRegistry.auditRouteRegistry();
   assert.deepStrictEqual(violations, [], `注册表存在违规:\n- ${violations.join('\n- ')}`);
   // 注册表条目数下限守卫:若有人误删整段条目,体检接口会因“表变空”而虚假通过,
-  assert.ok(routeRegistry.ROUTES.length >= 50, `注册表条目数异常(${routeRegistry.ROUTES.length}),疑似被误删`);
+  // 下限随下线登记页递减(20261203 又摘除 adminfee-save/delete 两条) 20261203 调整,
+  assert.ok(routeRegistry.ROUTES.length >= 48, `注册表条目数异常(${routeRegistry.ROUTES.length}),疑似被误删`);
   const endpoints = collectMountedEndpoints();
   assert.ok(endpoints.filter((item) => item.isWrite).length >= 30, '写接口样本数量过低,遍历断言已退化');
 });
@@ -84,6 +85,22 @@ test('routeRegistry: 销售删除按 sale.delete 授权且保留区域归属', (
   assert.strictEqual(guard.platformOnly, undefined, '销售删除不应再声明仅平台管理员');
   assert.deepStrictEqual(guard.functionPower, { menu: 'gravePlotBusiness', fn: 'sale', action: 'delete' });
   assert.ok(guard.ownership, '销售删除仍应保留区域归属守卫');
+});
+
+// 改密是登录用户的自助动作:原口径挂 operator.modify,只开业务菜单的普通操作员点“修改密码”恒 403
+// “无权限:当前账号缺少该菜单操作权限!”;接口内部已有旧密码 + 本人 + 租户校验兜底 20261203 修复,
+test('routeRegistry: 改密接口仅要求登录,不挂操作人员菜单功能权限', () => {
+  const entry = routeRegistry.ROUTES.find((item) => item.path === '/api/operator-save');
+  assert.ok(entry, '注册表缺少操作员保存条目');
+  const guard = (entry.guards || []).find((item) => item.at === '/password');
+  assert.ok(guard, '改密接口缺少守卫声明');
+  assert.strictEqual(guard.functionPower, undefined, '改密不得再挂 operator 功能权限');
+  assert.strictEqual(guard.loginOnly, true, '改密应仅要求登录');
+  assert.ok(guard.reason && guard.reason.length > 0, '登录豁免必须写明理由');
+  assert.ok(
+    typeof entry.loginOnlyWrites === 'string' && entry.loginOnlyWrites.length > 0,
+    '条目内出现仅登录的写接口时必须写明 loginOnlyWrites 理由',
+  );
 });
 
 // 遍历全表断言“每个已挂载写接口都要求权限”:以无任何菜单权限的操作员身份逐条请求,
@@ -472,8 +489,10 @@ test('routeRegistry: 已下线的登记页接口不得重新回到注册表', ()
     '/api/contacts-delete',
     '/api/reserve-save',
     '/api/reserve-delete',
+    '/api/adminfee-save',
+    '/api/adminfee-delete',
   ];
-  const OFFLINE_MENUS = ['sale', 'buried', 'contacts', 'reserve'];
+  const OFFLINE_MENUS = ['sale', 'buried', 'contacts', 'reserve', 'adminfee'];
 
   OFFLINE_PREFIXES.forEach((path) => {
     assert.ok(!routeRegistry.ROUTES.some((entry) => entry.path === path), `${path} 已随登记页下线,不应再挂载`);
@@ -532,7 +551,6 @@ const ownRoomScope = { table: 'room', idParam: 'idRoom' };
 const BUSINESS_INSERT = [
   { path: '/api/gravePlotBusiness-save', menu: 'gravePlotBusiness' },
   { path: '/api/transferOut-save', menu: 'transferOut' },
-  { path: '/api/adminfee-save', menu: 'adminfee' },
 ];
 const findEntry = (path) => routeRegistry.ROUTES.find((item) => item.path === path);
 

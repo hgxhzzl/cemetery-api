@@ -7,6 +7,7 @@ module.exports = router;
 // 删除墓位业务:业务形态仅软删本业务表记录,不回置墓位销售状态(与墓位销售完全独立) 20260923 新增,
 // 预定形态(type=reserve):软删该墓位活动预定记录并回置未预定、清空限期副本(旧独立预定页下线后由本页承接) 20261023 调整,
 // 下葬形态(type=buried):软删选中的下葬记录(按 idBuried),联动逻辑完整复制下葬页但代码独立 20260923 新增,
+// 管理费形态(type=adminfee):软删选中的收款记录(按 idAdminfee),删后整链重排起止日期(旧独立收款页下线后由本页承接) 20261203 迁移,
 router.post('/', async (req, res) => {
   const idRoom = public.parseNumericParam(public.readParam(req, 'idRoom'));
   if (idRoom === null) {
@@ -46,6 +47,11 @@ router.post('/', async (req, res) => {
     return public.Transaction([statement, public.getRoomContactsSyncSql(req.data.dataBase, idRoom)], res);
   }
 
+  // 管理费形态(type=adminfee):按 idAdminfee 软删选中的收款记录,删后重排管理期限 20261203 迁移,
+  if (public.readParam(req, 'type') === 'adminfee') {
+    return deleteAdminfeeRecord(req, res, idRoom);
+  }
+
   // 业务形态:软删除该墓位的活动墓位业务记录(idRoom 已校验为纯数字,参数化传递)
   const json = {
     table: req.data.dataBase + '.graveplotbusiness',
@@ -56,6 +62,69 @@ router.post('/', async (req, res) => {
   const sql = public.getSoftDeleteByConditionStatement(json);
   return public.Transaction([sql], res);
 });
+
+// 删除管理费收款:软删选中记录(按 idAdminfee),删除后按剩余活动收款记录做期限链式顺延
+// (口径同收款新建/修改),room.endDate 取链尾;无剩余记录则按链首/下葬日回退 20261203 迁移,
+// 先校验收款记录实际所属墓位与 body idRoom 一致：ownRoomScope 的归属判据是 body.idRoom,
+// 不校验 idAdminfee 归属就能拎着他墓位的收款 id 穿过闸门 20261203 新增,
+async function deleteAdminfeeRecord(req, res, idRoom) {
+  const idAdminfee = public.parseNumericParam(public.readParam(req, 'idAdminfee'));
+  if (idAdminfee === null) {
+    return res.status(400).json({ error: 'idAdminfee参数错误!' });
+  }
+
+  const dataBase = req.data.dataBase;
+
+  // 取该收款记录所属墓位用于归属校验与后续重排(活动收款行的读取与顺延重排仍全部在事务内) 20261021 审查修复中C,
+  try {
+    const results = await pool.query(
+      `select idRoom from ${dataBase}.adminfee where idAdminfee = ? and isDeleted = 0 limit 1`,
+      [idAdminfee],
+    );
+    const ownerIdRoom = results && results.length > 0 ? public.parseNumericParam(results[0].idRoom) : null;
+    if (ownerIdRoom !== idRoom) {
+      return res.status(400).json({ error: 'idAdminfee参数错误!' });
+    }
+  } catch (error) {
+    return public.handleQueryError(res, error);
+  }
+
+  // 软删除选中的收款记录(idAdminfee 已校验为纯数字,拼接安全)
+  const statement = public.getSoftDeleteByIdStatement({
+    table: dataBase + '.adminfee',
+    idfield: 'idAdminfee',
+    idvalue: idAdminfee,
+    isDeleted: 1,
+    operator: req.data.userName,
+  });
+
+  const sqlList = [statement];
+
+  // 删后顺延全部收进同一事务:先锁墓位行,再在事务内读剩余活动收款行——软删语句已在本事务内先执行,
+  // 读到的行天然排除本次删除项 20261021 审查修复中C,
+  // 无剩余记录→回到“无收款”态(有活动下葬则 startDate=endDate=min(burialDate),无下葬则两者置空);
+  // 有剩余记录→以链首为基准整链重排,room.endDate 取链尾 20261018 口径不变,
+  sqlList.push(async (conn) => {
+    await public.lockFeeChainRoot(conn, dataBase, idRoom);
+    const remaining = await public.listActiveFeeRowsWith(conn, dataBase, idRoom);
+    const earliestStart = remaining
+      .map((row) => public.feeDayStr(row.startDate))
+      .filter((s) => s !== '')
+      .sort()[0];
+    const anchorDay = await public.findFeePeriodAnchorWith(conn, dataBase, idRoom, earliestStart);
+    if (!anchorDay && remaining.length > 0) {
+      // 无法确定链首(剩余记录均无开始日期且无活动下葬、room.startDate 也为空):退回旧口径,结束日期取剩余记录最大结束日期 20261018 补充,
+      await public.execWith(conn, [{
+        sql: `update ${dataBase}.room set endDate = coalesce((select max(endDate) from ${dataBase}.adminfee where idRoom = ? and isDeleted = 0), startDate) where idRoom = ?`,
+        params: [idRoom, idRoom],
+      }]);
+      return;
+    }
+    await public.applyFeePeriodRecascadeTx(conn, dataBase, idRoom, req.data.userName, anchorDay, remaining);
+  });
+
+  return public.Transaction(sqlList, res);
+}
 
 // 删除预定记录:软删该墓位活动预定,并把墓位预定状态回置为未预定、清空预定限期副本,事务保证多表一致 20261023 新增,
 // 销售状态一律不动:预定登记不动销售状态,取消自然也不动(否则会误把已销售墓位置成未销售),
