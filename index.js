@@ -6,6 +6,8 @@ const bodyParser = require('body-parser');
 const vertoken = require('./token');
 const loginState = require('./loginState');
 const device = require('./device');
+// 推广站演示预约表:启动时幂等建表,表结构变更时与 gm_data_000.sql 同步 20261130 新增
+const demoRequestTable = require('./demoRequest/table');
 // 租户库名闸门(审查修复 20261021 二轮 P0-1):验签后、业务前的单点校验,实现见 tenant.js,
 const tenant = require('./tenant');
 const config = require('./config');
@@ -132,7 +134,9 @@ app.use(async function (req, res, next) {
 // 认证闸门:上方中间件已对携带 token 的请求做了唯一一次验签(算法在 token.js 固定为 HS256)并注入 req.data,
 // 本处只确认受保护请求都带着有效身份,不再用 express-jwt 对同一 token 二次验签 20261021 审查修复 低,
 // 免认证口径与原 express-jwt unless 一致:根路径/登录/菜单接口(菜单靠已解析身份过滤,未带 token 时走匿名分支),
-const AUTH_EXEMPT_PATHS = ['/', '/api/login', '/api/get-menu-list-i18n'];
+// 推广站演示预约是面向未登录访客的获客入口,同样豁免;该豁免必须与 routeRegistry 的 demo-request 条目成对出现,
+// 只改一侧会导致请求 401 或注册表体检抛错 20261130 新增,
+const AUTH_EXEMPT_PATHS = ['/', '/api/login', '/api/get-menu-list-i18n', '/api/demo-request'];
 app.use(function (req, res, next) {
   if (AUTH_EXEMPT_PATHS.includes(req.path)) {
     return next();
@@ -184,6 +188,7 @@ let appliedTimeouts = null;
 Promise.all([
   loginState.ensureTable(),
   device.ensureTable(),
+  demoRequestTable.ensureTable(),
   tenant.ensureLoaded(),
   permissionTemplate.loadFromDatabase(),
 ]).then(() => {
