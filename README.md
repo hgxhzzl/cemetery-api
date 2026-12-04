@@ -48,7 +48,22 @@ npm run db:init:mysql
 
 历史迁移脚本（登录态表 login_session、字段/权限/菜单修补等）均已在线上执行完毕并合入 [gm_data_000.sql](gm_data_000.sql)，scripts/ 下不再保留一次性迁移脚本。**新部署只需导入 [gm_data_000.sql](gm_data_000.sql) 即可获得完整最新结构**，无需执行额外迁移。20261130 补清：下列小节涉及的一次性脚本（add-power-config、rename-* 系列、offline-reserve-menu、remove-* 系列、migrate-power-config、drop-power-action-columns）已于线上执行完毕后删除，小节保留等价 SQL 与行为说明备查；历史小节中出现的 `npm run db:*` 命令仅作当时操作步骤记录，现已不可执行。
 
-后续如引入新的模板库结构变更，再按需新增幂等迁移脚本。
+后续如引入新的模板库结构变更，再按需新增幂等迁移脚本。（20261204 的菜单迁移曾为此临时新增 `scripts/move-management-period-menu.js`，已于本地与线上执行完毕后按上述约定删除。）
+
+### 20261204：管理期限维护菜单迁到查询统计（存量库需执行一次）
+
+「管理期限维护」（`menu.name = 'managementPeriod'`）原挂在「墓区业务」（103100）下，20261204 迁到「查询统计」（105100），侧边栏名称按同组查询页的体例改为「管理期限查询」（权限页取 `menu.managementPeriod`，已同步中英文）。菜单 id 同步由 103109 改为 105107：菜单树（`menu.js` 的 `ORDER BY id`）与账户权限页（按 `idMenu` 升序逐行缩进渲染）都按 id 排序，不换 id 会排到 105101 之前而不是本组末尾。取 105107 而非 105106 是因为存量库的 105106 已被「墓位迁出查询」占用（种子 `gm_data_000.sql` 里它是 105105，两边存在存量编号差异），105107 在两种库都空闲且都排在本组末尾。代码侧一律按 `name` 取菜单（functionPower 守卫、路由组件白名单），换 id 不影响鉴权与页面；该菜单也不再参与墓区业务的「区域二级＋页面三级」重组（`menu.js` 的 `rebuildRegionMenus` 名单已同步移出），侧边栏只出现一次，区域筛选回到页面内的可切换下拉（默认区域列表第一项）。
+
+`menu` / `account_power` / `operator_power` 都是模板库 `gm_data_000` 的全局表，执行一次即覆盖全部租户。本迁移**已于 20261204 在本地与线上跑完**（两侧菜单表已逐项核对一致），一次性脚本已删除，以下 SQL 备查（当时另逐条打印补了下文的父级授权兜底）：
+
+```sql
+UPDATE gm_data_000.menu           SET id = '105107', parent_id = '105100', zh_CN = '管理期限查询', en_US = 'Management Period Query'
+ WHERE id = '103109' AND name = 'managementPeriod';
+UPDATE gm_data_000.account_power  SET idMenu = '105107' WHERE idMenu = '103109';
+UPDATE gm_data_000.operator_power SET idMenu = '105107' WHERE idMenu = '103109';
+```
+
+父级授权兜底：迁移前只勾了 103109、没勾 105100 的操作员/账户，迁移后会因父菜单不可见而整项消失（菜单树中父节点无权限时子节点不挂入），当时按“迁移前已可见”的口径补了一行 105100 的 `useMenu=1` 授权。发布顺序：先执行迁移，再（或同时）发后端与前端；本菜单的 `menu.powerConfig` 模板（`{"managementPeriod":["modify"]}`）不变，无需额外改模板，后端启动后即生效。若今后仍有库的 105107 被占用，把上述 SQL 的目标 id 换成该库 1051xx 段的空闲编号，并同步种子 `gm_data_000.sql` 与 i18n 词条即可。
 
 ### 20261203：下线管理费用收款页（存量库需执行一次）
 
@@ -85,6 +100,18 @@ DELETE FROM gm_data_000.operator_power WHERE idMenu = '103108';
 发布顺序同样是**先执行上面的 SQL，再（或同时）发前端**：否则已开通 103108 的租户会在侧边栏看到入口，点进去指向已删除的页面；而 103101 模板缺 `adminfee` 键时，`/api/gravePlotBusiness-save` 的 functionPower 守卫会解析不到功能键。`adminfee` 业务表与历史收款数据不受影响，继续由墓位业务页与 105103 管理费查询页读写。
 
 补充：若某操作员的 `operator_power.powerConfig` 不是 NULL（非 NULL 时按白名单逐键放行），需同时给该行补 `adminfee` 的 `create/modify/delete` 授权，否则其「管理期」入口只读；NULL 行不受影响（回退为 useMenu 全功能）。上面的步骤 2 自动按原 103108 授权迁移（原授权为全放行时补三项、原本只开了新建则只补新建），其他存量行可在「操作人员 → 权限配置」的功能矩阵里勾选“管理费”（行头与联系人同一张矩阵）补齐。执行后**重启后端**（启动时加载 `menu.powerConfig` 模板）。
+
+### 20261203：下线「收费管理」一级菜单（104100，存量库需执行一次）
+
+104100 `fee` 是个只剩空壳的 LAYOUT 父级：其下「管理费用收款」（103108）与「管理期限维护」（103109）已于 20260925 迁入墓位管理（103100），本行再无任何子菜单与对应页面，却仍在账户权限页占一行（名称「收费管理」、描述「收费管理 一级菜单」）。种子 `gm_data_000.sql` 已删除该行及其 `account_power`/`operator_power` 记录，存量库执行一次（同样只动 `gm_data_000` 三张全局表）：
+
+```sql
+DELETE FROM gm_data_000.menu           WHERE id     = '104100';
+DELETE FROM gm_data_000.account_power  WHERE idMenu = '104100';
+DELETE FROM gm_data_000.operator_power WHERE idMenu = '104100';
+```
+
+不需重启后端：菜单与权限行都是每次请求直查库表。注意 `accountPower/query` 有个补初值的副作用（从 `dataBaseName='gm_data_000'` 的模板行拷给目标账户），所以**模板行必须一并删掉**，只删租户副本会在下次打开权限页时被重新补回。`menu.fee`/`menu.feeDescribe` 两个 i18n 词条按现有口径保留（与已下线的 `sale`/`buried`/`admifee` 等一致，不影响渲染）。
 
 ### 20261021 三轮：下线销售/下葬/联系人登记页（存量库需执行一次）
 
