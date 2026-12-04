@@ -93,7 +93,7 @@ async function fetchRegionTags(dataBaseName) {
 // 在一级菜单下按区域重组子菜单：区域作为二级菜单，原二级页面菜单下沉为三级并携带区域信息 20260923 修改,
 // 路径段使用taginfo的id（ASCII），避免中文路径在vue-router中编码不一致导致刷新404；区域值经meta.region下发,
 // 三级页面节点保留原菜单id，前端按idMenu匹配页面按钮权限（usePermission）不受层级变化影响,
-// 不在 pageNames 内的二级菜单（如管理期限维护）保持原位不动 20260923 新增,
+// 不在 pageNames 内的二级菜单保持原位不动(管理期限维护 20261204 已迁往查询统计,不再属于本组) 20260923 新增,
 // allowedRegions 为当前操作员所属区域名单,非空时按其过滤区域二级菜单 20261010 新增,
 async function rebuildRegionMenus(menuTree, dataBaseName, rootMenuName, pageNames, allowedRegions) {
     const rootNode = findMenuNodeByName(menuTree, rootMenuName);
@@ -163,8 +163,9 @@ router.get('/', async (req, res) => {
         const menuTree = buildMenuTreeFromRows(menuRows);
         // 非平台账户不下发「用户管理」子树(三轮 P1-1 的菜单侧兜底,口径与接口侧 platformOnly 取同一个 rbac 判据),
         const visibleMenuTree = filterPlatformOnlyMenus(menuTree, rbac.isPlatformAdmin(req));
-        // 墓位业务：5 个页面菜单按区域重组为"区域二级 + 页面三级"结构 20260923 修改,
-        // 管理费用收款/管理期限维护 20260925 自收费管理迁入墓位管理(菜单 id 103108/103109),一并挂到各区域下,
+        // 墓位业务：页面菜单按区域重组为"区域二级 + 页面三级"结构 20260923 修改,
+        // 管理费用收款已随其页面 20261203 下线(收款入口并入墓位业务卡片);
+        // 管理期限维护 20261204 不在墓区业务下,改挂查询统计(105106),也不再参与本组区域重组,
         // 销售/下葬/联系人三个登记页菜单(103102/103103/103105)已于三轮下线,不再参与区域重组,
         // 预定登记页菜单(103104)已于 20261023 下线(预定入口并入墓位业务),同样不再参与区域重组,
         // 区域二级菜单按当前操作员 operator.region 收窄,未配置区域(及平台管理员)时不做过滤;
@@ -178,7 +179,7 @@ router.get('/', async (req, res) => {
         } catch (regionError) {
             console.warn('fetchOperatorRegions failed(菜单降级为不过滤):', req.data.userId, regionError.message);
         }
-        await rebuildRegionMenus(visibleMenuTree, req.data.dataBase, 'operate', ['gravePlotBusiness', 'transferOut', 'room', 'managementPeriod'], operatorRegions);
+        await rebuildRegionMenus(visibleMenuTree, req.data.dataBase, 'operate', ['gravePlotBusiness', 'transferOut', 'room'], operatorRegions);
         return public.respondList(res, visibleMenuTree);
     } catch (error) {
         return public.handleQueryError(res, error);

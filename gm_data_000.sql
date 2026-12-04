@@ -88,14 +88,16 @@ INSERT INTO `account_power` VALUES ('103100', 1, 0, 0, 0, 0, 0, 0, 'menu.operate
 INSERT INTO `account_power` VALUES ('103101', 1, 1, 1, 1, 0, 0, 0, 'menu.gravePlotBusiness', 'gm_data_000', 2, '', 'menu.gravePlotBusinessDescribe');
 INSERT INTO `account_power` VALUES ('103107', 1, 1, 1, 0, 0, 0, 0, 'menu.room', 'gm_data_000', 2, '', 'menu.roomDescribe');
 INSERT INTO `account_power` VALUES ('103106', 1, 1, 1, 1, 0, 0, 0, 'menu.transferOut', 'gm_data_000', 2, '', 'menu.transferOutDescribe');
-INSERT INTO `account_power` VALUES ('104100', 1, 0, 0, 0, 0, 0, 0, 'menu.fee', 'gm_data_000', 1, '', 'menu.feeDescribe');
-INSERT INTO `account_power` VALUES ('103109', 1, 0, 1, 0, 0, 0, 0, 'menu.managementPeriod', 'gm_data_000', 2, '', 'menu.managementPeriodDescribe');
+-- 104100 收费管理 权限行已随该一级菜单下线删除(账户权限页不再出现这一行),不要把本行加回
 INSERT INTO `account_power` VALUES ('105100', 1, 0, 0, 0, 0, 0, 0, 'menu.query', 'gm_data_000', 1, '', 'menu.queryDescribe');
 INSERT INTO `account_power` VALUES ('105101', 1, 0, 0, 0, 0, 0, 0, 'menu.saleQuery', 'gm_data_000', 2, '', 'menu.saleQueryDescribe');
 INSERT INTO `account_power` VALUES ('105102', 1, 0, 0, 0, 0, 0, 0, 'menu.buriedQuery', 'gm_data_000', 2, '', 'menu.buriedQueryDescribe');
 INSERT INTO `account_power` VALUES ('105103', 1, 0, 0, 0, 0, 0, 0, 'menu.adminfeeQuery', 'gm_data_000', 2, '', 'menu.adminfeeQueryDescribe');
 INSERT INTO `account_power` VALUES ('105104', 1, 0, 0, 0, 0, 0, 0, 'menu.contactsQuery', 'gm_data_000', 2, '', 'menu.contactsQueryDescribe');
 INSERT INTO `account_power` VALUES ('105105', 1, 1, 1, 1, 0, 0, 0, 'menu.transferOutQuery', 'gm_data_000', 2, '', 'menu.transferOutQueryDescribe');
+-- 管理期限维护 20261204 由墓区业务(103100)迁入查询统计(105100):菜单 id 103109 -> 105107(菜单树/权限页按 id 升序渲染,排在本组末尾;
+-- 取 105107 而非 105106:存量库的 105106 已被「墓位迁出查询」占用,105107 在种子与存量库两边都空闲),权限行随之改 idMenu,其余授权位保持原值(仅 useMenu/修改)
+INSERT INTO `account_power` VALUES ('105107', 1, 0, 1, 0, 0, 0, 0, 'menu.managementPeriod', 'gm_data_000', 2, '', 'menu.managementPeriodDescribe');
 
 
 -- ----------------------------
@@ -176,16 +178,22 @@ INSERT INTO `menu` VALUES ('103107', 'room', 'room', '/room/index', '', NULL, '1
 -- 103104 墓区预定 已于 20261023 下线(预定新建/修改/删除由 103101 墓位业务的「预定期」入口承接,
 -- 功能级动作沿用上文 103101 菜单模板中的 reserve 项),对应写接口与前端页面同步删除,不要再把这行菜单加回,
 INSERT INTO `menu` VALUES ('103106', 'transferOut', 'transferOut', '/transferOut/index', '', NULL, '103100', '墓位迁出', 'Plot Transfer Out', '{"transferOut":["create","modify","delete"]}');
-INSERT INTO `menu` VALUES ('104100', '/fee', 'fee', 'LAYOUT', '/fee/base', '\r\nalarm-add', '0', '收费管理', 'Fee Management', NULL);
+-- 104100 收费管理 一级菜单 已于 20261203 下线(其下管理费用收款/管理期限维护 20260925 已迁入墓位管理,本行只剩无子项的空壳父级,
+-- 对应 account_power/operator_power 记录同步删除,侧边栏与权限页均不再出现,不要把该行菜单加回,
 -- 103108 管理费用收款 已于 20261203 下线(新增/修改/删除由 103101 墓位业务的「管理期」入口承接,
 -- 功能级动作沿用上文 103101 菜单模板中的 adminfee 项),对应写接口与前端页面同步删除,不要再把这行菜单加回,
-INSERT INTO `menu` VALUES ('103109', 'managementPeriod', 'managementPeriod', '/managementPeriod/index', '', NULL, '103100', '管理期限维护', 'Management Period', '{"managementPeriod":["modify"]}');
 INSERT INTO `menu` VALUES ('105100', '/query', 'query', 'LAYOUT', '/query/base', '\r\nalarm-add', '0', '查询统计', 'Query Statistics', NULL);
 INSERT INTO `menu` VALUES ('105101', 'saleQuery', 'saleQuery', '/saleQuery/index', '', '\r\n', '105100', '墓区销售查询', 'Cemetery Sale Query', NULL);
 INSERT INTO `menu` VALUES ('105102', 'buriedQuery', 'buriedQuery', '/buriedQuery/index', '', '\r\n', '105100', '墓区下葬查询', 'Cemetery Burial Query', NULL);
 INSERT INTO `menu` VALUES ('105103', 'adminfeeQuery', 'adminfeeQuery', '/adminfeeQuery/index', '', '\r\n', '105100', '管理收款查询', 'Admin Fee Query', NULL);
 INSERT INTO `menu` VALUES ('105104', 'contactsQuery', 'contactsQuery', '/contactsQuery/index', '', '\r\n', '105100', '墓位联系查询', 'Plot Contact Query', NULL);
-INSERT INTO `menu` VALUES ('105105', 'transferOutQuery', 'transferOutQuery', '/transferOut/index', '', '\r\n', '105100', '墓位迁出查询', 'Plot Transfer Out Query', NULL);
+-- 组件指向独立查询页 pages/transferOutQuery（表格：区域/园区/位置/迁出日期/原因/联系人/联系人电话）;
+-- 此前种子误抄成墓位迁出页 '/transferOut/index'，新库会把查询菜单开到卡片页而不是查询列表 20261204 修正,
+INSERT INTO `menu` VALUES ('105105', 'transferOutQuery', 'transferOutQuery', '/transferOutQuery/index', '', '\r\n', '105100', '墓位迁出查询', 'Plot Transfer Out Query', NULL);
+-- 103109 管理期限维护 已于 20261204 自墓区业务(103100)迁到查询统计(105100):与各查询页同属查询/维护入口,
+-- 不再参与墓区业务的“区域二级+页面三级”重组(menu.js 的区域重组名单已同步移出),菜单 id 同步改为 105107 以排在本组末尾(105106 在存量库已被墓位迁出查询占用),
+-- 名称取“管理期限查询”(与其余查询页的“XX查询”命名一致,也与 i18n menu.managementPeriod 一致),原先的“管理期限维护”仅是本表旧抄写,
+INSERT INTO `menu` VALUES ('105107', 'managementPeriod', 'managementPeriod', '/managementPeriod/index', '', NULL, '105100', '管理期限查询', 'Management Period Query', '{"managementPeriod":["modify"]}');
 
 -- ----------------------------
 -- Table structure for operator
@@ -247,14 +255,14 @@ INSERT INTO `operator_power` VALUES (100007, 1000, '102104', 1, NULL);
 INSERT INTO `operator_power` VALUES (100008, 1000, '103100', 1, NULL);
 INSERT INTO `operator_power` VALUES (100009, 1000, '103107', 1, NULL);
 INSERT INTO `operator_power` VALUES (100014, 1000, '103106', 1, NULL);
-INSERT INTO `operator_power` VALUES (100015, 1000, '104100', 1, NULL);
-INSERT INTO `operator_power` VALUES (100017, 1000, '103109', 1, NULL);
+-- 100015 对 104100 收费管理的授权已随该菜单下线删除
 INSERT INTO `operator_power` VALUES (100018, 1000, '105100', 1, NULL);
 INSERT INTO `operator_power` VALUES (100019, 1000, '105101', 1, NULL);
 INSERT INTO `operator_power` VALUES (100020, 1000, '105102', 1, NULL);
 INSERT INTO `operator_power` VALUES (100021, 1000, '105103', 1, NULL);
 INSERT INTO `operator_power` VALUES (100022, 1000, '105104', 1, NULL);
 INSERT INTO `operator_power` VALUES (100023, 1000, '105105', 1, NULL);
+INSERT INTO `operator_power` VALUES (100017, 1000, '105107', 1, NULL);
 
 
 -- ----------------------------
