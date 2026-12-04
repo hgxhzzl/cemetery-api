@@ -36,6 +36,19 @@ router.get('/id', async (req, res) => {
         return public.handleQueryError(res, error);
     }
 });
+// 收款人选择列表(墓位业务页销售形态“收款人”右侧“选择”按钮):只回姓名/电话/职务三列,
+// 供业务页按操作员信息回填收款人,不含角色权限与密码等管理字段;
+// 停用(statusType.useStatusEnum.stop)账号不作为收款人,历史空值视为可用 20261204 新增,
+router.get('/select', async (req, res) => {
+    const sql = ' SELECT idOperator, name, phone, duties FROM gm_data_000.operator Where isDeleted = 0 and dataBaseName = ? and COALESCE(useStatus, \'\') <> \'statusType.useStatusEnum.stop\' ORDER BY idOperator';
+    try {
+        const results = await pool.query(sql, [req.data.dataBase]);
+        return public.respondList(res, results);
+    } catch (error) {
+        return public.handleQueryError(res, error);
+    }
+});
+
 router.get('/duties', async (req, res) => {
     const table = " SELECT tagName as label,tagName as value FROM " + req.data.dataBase + ".taginfo WHERE";
     try {

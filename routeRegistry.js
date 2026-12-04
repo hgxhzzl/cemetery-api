@@ -261,8 +261,14 @@ const ROUTES = [
   {
     path: '/api/operator-query',
     router: operatorQueryROutes,
-    note: '操作员查询',
-    guards: [{ at: '', menu: 'operator' }],
+    note: '操作员查询(/select 为墓位业务页收款人选择列表,按消费页菜单放行)',
+    // /select 服务墓位业务页(销售形态)的“收款人-选择”:调用者通常只开通“墓位业务”而未开通“操作人员”,
+    // 若沿整前缀的 operator 菜单校验会恒 403(与园区/标签参照数据同一类问题)。故该子路径按消费页菜单
+    // gravePlotBusiness 放行，并只在整前缀守卫的 openPaths 中豁免 20261204 新增,
+    guards: [
+      { at: '/select', menu: 'gravePlotBusiness' },
+      { at: '', menu: 'operator', openPaths: ['/select'] },
+    ],
   },
   {
     path: '/api/operator-delete',
