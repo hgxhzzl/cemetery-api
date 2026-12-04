@@ -113,7 +113,15 @@ router.get('/list', async (req, res) => {
         // 销售日期范围与关键词已在上方改判 EXISTS,本页取数不再 JOIN sale/contacts:原写法一行墓位遇到多条活动销售会重复成多行,
         // 且 count 与本页的 JOIN 必须逐字一致才能对齐分页总数,拆开后单一 room 口径天然一致 20261021 改造,
         // 销售列(payerPhone/createDate/realPrice)与联系人列改相关子查询:仅对本页行按 idRoom 走 idx_sale_idRoom/idx_contacts_idRoom 取数,
-        // 联系人拼接口径(姓名+电话、空格分隔、无活动联系人时为空串)与旧派生表一致 20260926 修改 20261003 加 remark 20261011 加 realPrice,
+        // 联系人列 20261204 改定展示格式(姓名占 4 个汉字宽 + 11 位电话,有第二个联系人时末尾加 "..."):
+        // 列表只取最新一条有效联系人的姓名/电话(排序与详情联系人卡片"最新在前"一致)、有效联系人条数,
+        // 以及供单元格悬停浮层展示的全部联系人整串(姓名+电话、全角「；」分隔);
+        // 均按本页行走相关子查询,不 JOIN、不派生表 20260926 修改 20261003 加 remark 20261011 加 realPrice,
+        const validContact =
+            `c.idRoom = r.idRoom AND c.isDeleted = 0` +
+            ` AND (COALESCE(c.contacts, '') <> '' OR COALESCE(c.contactsPhone, '') <> '')`;
+        const latestContact = (column) =>
+            `(SELECT c.${column} FROM ${dataBase}.contacts c WHERE ${validContact} ORDER BY c.idContacts DESC LIMIT 1)`;
         const latestSale = (column) =>
             `(SELECT s.${column} FROM ${dataBase}.sale s WHERE s.idRoom = r.idRoom AND s.isDeleted = 0 ORDER BY s.idSale DESC LIMIT 1)`;
         // 预定信息（预定限期 + 预定人）：限期取 room 副本（由预定流程回写，与墓位卡片展示同源，销售成交时同事务置空）；
@@ -129,8 +137,11 @@ router.get('/list', async (req, res) => {
     ${latestSale('createDate')} AS createDate,
     ${latestSale('realPrice')} AS realPrice,
     r.deceased, r.remark,
-    COALESCE((SELECT GROUP_CONCAT(CONCAT(c.contacts, c.contactsPhone) SEPARATOR ' ') FROM ${dataBase}.contacts c
-      WHERE c.idRoom = r.idRoom AND c.isDeleted = 0), '') AS contacts,
+    ${latestContact('contacts')} AS contacts,
+    ${latestContact('contactsPhone')} AS contactsPhone,
+    (SELECT COUNT(*) FROM ${dataBase}.contacts c WHERE ${validContact}) AS contactsCount,
+    (SELECT GROUP_CONCAT(TRIM(CONCAT(COALESCE(c.contacts, ''), ' ', COALESCE(c.contactsPhone, '')))
+      ORDER BY c.idContacts DESC SEPARATOR '；') FROM ${dataBase}.contacts c WHERE ${validContact}) AS contactsAll,
     r.transferOutStatus
     FROM ${dataBase}.room r
     WHERE ${whereSql}

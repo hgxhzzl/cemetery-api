@@ -1290,6 +1290,13 @@ test('roomQuery/list: count 单表取数,日期与关键词走 EXISTS,不再全�
     assert.ok(!dataCall.sql.includes('LEFT JOIN'), '本页取数不应再 JOIN sale/contacts');
     assert.ok(dataCall.sql.includes('AS payerPhone'), '销售列应以别名保留');
     assert.ok(dataCall.sql.includes('AS contacts'), '联系人列应以别名保留');
+    // 联系人列 20261204 定展示格式：列表只需主联系人姓名/电话与有效联系人条数，不再 GROUP_CONCAT 整串,
+    assert.ok(
+      dataCall.sql.includes('AS contactsPhone') && dataCall.sql.includes('AS contactsCount'),
+      '联系人列应返回主联系人电话与有效联系人条数',
+    );
+    // 悬停浮层用的全部联系人整串（列表单元格只显示首个联系人 + "..."）20261204 新增,
+    assert.ok(dataCall.sql.includes('AS contactsAll'), '联系人悬停浮层应返回全部联系人整串');
     // 预定信息（预定限期 + 预定人）：限期取 room 副本，预定人/电话走活动预定记录的相关子查询 20261129 新增,
     assert.ok(dataCall.sql.includes('r.reservationExpireDate'), '预定限期应随行返回');
     assert.ok(dataCall.sql.includes('AS liaison') && dataCall.sql.includes('AS liaisonPhone'), '预定人姓名与电话应随行返回');
