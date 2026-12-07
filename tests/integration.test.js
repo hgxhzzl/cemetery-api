@@ -1041,8 +1041,9 @@ test('gravePlotBusiness/save update(sale): 下葬日期/死亡日期留空时绑
       ['FROM gm_data_001.sale', [{ oldPayer: '张三', idRoom: 1000001 }]],
       ['select region from', [{ region: '福东' }]],
       ['select idRoom from', []],
-      ['SELECT idBuried FROM', [{ idBuried: 3000001 }]],
-      ['select min(burialDate)', [{ minBurial: null }]],
+      // 本行原本无下葬日期:属于“未填过日期的常规修改”,不进取消前置校验 20261207 口径,
+      ['SELECT idBuried', [{ idBuried: 3000001, burialDate: null }]],
+      ['select count(*) as cnt, min(burialDate)', [{ cnt: 0, minBurial: null }]],
     ],
   });
   database.setPoolForTesting(mockPool);
@@ -1089,6 +1090,154 @@ test('gravePlotBusiness/save update(sale): 下葬日期/死亡日期留空时绑
     assert.ok(assignments.some((item) => item.trim().startsWith('deathDate =')), 'buried 更新应包含死亡日期列');
     assert.strictEqual(findParam('burialDate'), null);
     assert.strictEqual(findParam('deathDate'), null);
+    // 20261207 取消下葬日期的联动口径:链首统计一律只认“有日期的活动下葬记录”,本行日期置空后计数归零,
+    // 墓位下葬态必须随后退回未完成(原修改分支完全不写 intoStatus,会残留“已下葬”),
+    const chainQuery = mockPool.calls.find((call) => call.sql.includes('select count(*) as cnt, min(burialDate)'));
+    assert.ok(chainQuery && chainQuery.sql.includes('burialDate is not null'), '链首未按“有日期下葬记录”统计');
+    const statusReset = mockPool.calls.find(
+      (call) => call.sql.includes('gm_data_001.room set') && call.params.includes('statusType.intoStatusEnum.incomplet'),
+    );
+    assert.ok(statusReset, '取消下葬日期未回置墓位下葬态');
+    // 无锚定下葬时管理期限归零(Rule2;本用例无活动收款行,软删语句命中 0 行) 20261207 断言,
+    assert.ok(mockPool.calls.some((call) => call.sql.includes('gm_data_001.room set startDate = null')));
+  } finally {
+    server.close();
+  }
+});
+
+test('gravePlotBusiness/save update(sale): 取消下葬日期但墓位已有活动收款记录时拒绝保存', async () => {
+  // 无锚定下葬时期限重排会按 Rule2 软删全部活动收款记录——与收款侧“无埋不可收款”校验对称,
+  // 有收款时反向也需拦住,避免收款数据被静默作废 20261207 新增,
+  const mockPool = createMockPool({
+    routes: [
+      ['FROM gm_data_001.sale', [{ oldPayer: '张三', idRoom: 1000001 }]],
+      ['select region from', [{ region: '福东' }]],
+      ['SELECT idBuried', [{ idBuried: 3000001, burialDate: '2026-01-05 00:00:00' }]],
+      // 排除本行后无其他“有日期的活动下葬记录”,但该墓位仍有活动收款记录,
+      ['from gm_data_001.buried where idRoom = ? and isDeleted = 0 and burialDate is not null and idBuried <> ?', []],
+      ['from gm_data_001.adminfee', [{ hit: 1 }]],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const businessSave = require('../gravePlotBusiness/save');
+  const { server, base } = startServer(businessSave, '/api/gravePlotBusiness-save');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-save/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'sale',
+        idBusiness: '1000001',
+        idRoom: '1000001',
+        payer: '张三',
+        payerPhone: '13800138000',
+        payee: '李四',
+        serialNo: '000123',
+        deceased: '王五',
+        // 原本已填下葬日期,本次清空(前端 clearable 回传空串) 20261207 新增,
+        burialDate: '',
+        deathDate: '',
+        deceasedIDCard: '',
+        deceasedRelation: '',
+        remark: '',
+      }),
+    });
+    assert.strictEqual(response.status, 400);
+    const body = await response.json();
+    assert.ok(String(body.error).includes('管理费收款'), '拒绝文案未说明收款记录冲突');
+    // 必须在下发任何写语句前拦住(不得出现 buried 更新与事务语句), 20261207 断言,
+    assert.ok(!mockPool.calls.some((call) => call.sql.includes('gm_data_001.buried set')), '校验未拦住已下发 buried 更新');
+  } finally {
+    server.close();
+  }
+});
+
+test('gravePlotBusiness/save update(sale): 修改时补填下葬日期同步置墓位已下葬', async () => {
+  // 原修改分支不写 intoStatus(仅新建分支置位),导致销售修改里补选的下葬日期不生效于墓位状态 20261207 补齐,
+  const mockPool = createMockPool({
+    routes: [
+      ['FROM gm_data_001.sale', [{ oldPayer: '张三', idRoom: 1000001 }]],
+      ['select region from', [{ region: '福东' }]],
+      ['SELECT idBuried', [{ idBuried: 3000001, burialDate: null }]],
+      ['select count(*) as cnt, min(burialDate)', [{ cnt: 1, minBurial: '2026-01-05' }]],
+      ['gm_data_001.adminfee', []],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const businessSave = require('../gravePlotBusiness/save');
+  const { server, base } = startServer(businessSave, '/api/gravePlotBusiness-save');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-save/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'sale',
+        idBusiness: '1000001',
+        idRoom: '1000001',
+        payer: '张三',
+        payerPhone: '13800138000',
+        payee: '李四',
+        serialNo: '000123',
+        deceased: '王五',
+        burialDate: '2026-01-05',
+        deathDate: '2025-12-20',
+        deceasedIDCard: '',
+        deceasedRelation: '',
+        remark: '',
+      }),
+    });
+    assert.strictEqual(response.status, 200);
+    const statusSet = mockPool.calls.find(
+      (call) => call.sql.includes('gm_data_001.room set') && call.params.includes('statusType.intoStatusEnum.buried'),
+    );
+    assert.ok(statusSet, '补填下葬日期未置墓位已下葬');
+    assert.ok(mockPool.calls.some((call) => call.sql.includes('gm_data_001.room set startDate = ?')), '期限未按下葬日锚定');
+  } finally {
+    server.close();
+  }
+});
+
+test('gravePlotBusiness/save update(sale): 本行原本无下葬日期时留空保存不误拦(即使墓位有遗留收款)', async () => {
+  // 收窄校验条件为“确实发生取消”后才能保证常规销售修改不受影响:下面两个存在性查询故意返回“有收款/无剩余下葬”,
+  // 若校验仍按“本次留空”就拦下,本用例会拿到 400 而失败 20261207 新增,
+  const mockPool = createMockPool({
+    routes: [
+      ['FROM gm_data_001.sale', [{ oldPayer: '张三', idRoom: 1000001 }]],
+      ['select region from', [{ region: '福东' }]],
+      ['select idRoom from', []],
+      ['SELECT idBuried', [{ idBuried: 3000001, burialDate: null }]],
+      ['from gm_data_001.adminfee', [{ hit: 1 }]],
+      ['select count(*) as cnt, min(burialDate)', [{ cnt: 0, minBurial: null }]],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const businessSave = require('../gravePlotBusiness/save');
+  const { server, base } = startServer(businessSave, '/api/gravePlotBusiness-save');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-save/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'sale',
+        idBusiness: '1000001',
+        idRoom: '1000001',
+        payer: '张三',
+        payerPhone: '13800138000',
+        payee: '李四',
+        serialNo: '000123',
+        deceased: '王五',
+        burialDate: '',
+        deathDate: '',
+        deceasedIDCard: '',
+        deceasedRelation: '',
+        remark: '',
+      }),
+    });
+    assert.strictEqual(response.status, 200);
+    assert.ok(!mockPool.calls.some((call) => call.sql.includes('and burialDate is not null and idBuried <> ?')), '未发生取消不应读取消校验用存在性查询');
   } finally {
     server.close();
   }

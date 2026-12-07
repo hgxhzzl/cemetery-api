@@ -495,10 +495,28 @@ router.post('/update', async (req, res) => {
       // 全空且无记录则跳过 20260923 新增,
       if (idRoom !== null) {
         const buriedTable = req.data.dataBase + '.buried';
+        // 一并取回原下葬日期:只有“本行原本有日期、本次提交为空”才计为取消(未填过日期的常规修改不进下方校验) 20261207 新增,
         const existing = await pool.query(
-          `SELECT idBuried FROM ${buriedTable} WHERE idRoom = ? AND idSale = ? AND isDeleted = 0 LIMIT 1`,
+          `SELECT idBuried, burialDate FROM ${buriedTable} WHERE idRoom = ? AND idSale = ? AND isDeleted = 0 LIMIT 1`,
           [idRoom, idSale],
         );
+        const existingRow = existing && existing.length > 0 ? existing[0] : null;
+        const excludeIdBuried = existingRow ? existingRow.idBuried : null;
+        // 取消下葬日期的前置校验:排除本行后该墓位再无“有日期的活动下葬记录”时,
+        // 下方期限重排会按 Rule2 清空 room 起止日期并软删全部活动收款记录(收款锚定首次下葬),
+        // 故存在收款记录时拒绝本次取消,口径与收款侧 hasActiveBurial 校验对称(无埋不可收款、有收款不可撤埋),
+        // 避开静默作废收费数据;本校验读与既有编号占位/记录存在性校验同属事务外先读后判,不新增覆写窗口 20261207 新增,
+        if (!public.hasFilledValue(burialDate) && public.hasFilledValue(existingRow && existingRow.burialDate)) {
+          const stillBuried = await public.hasActiveBurial(req.data.dataBase, idRoom, null, excludeIdBuried);
+          if (!stillBuried && (await public.hasActiveFee(req.data.dataBase, idRoom))) {
+            // 走统一失败信封而非手写 { error }(信封棘轮只减不增),回包形状与旧写法一致且多出 code/message,
+            return public.respondError(
+              res,
+              400,
+              '该墓位已有管理费收款记录，取消下葬日期会同时清空管理期限并作废收款记录，请先删除收款记录!',
+            );
+          }
+        }
         const buriedJson = {
           deceased: public.blankToEmpty(deceased),
           // 死亡/下葬日期可空:置 null 而非 ''(与其他字段不同——datetime 写空串在 sql_mode=STRICT_TRANS_TABLES 下会被 MySQL 拒),未填即抹空该列 20261011 新增/修复,
@@ -530,27 +548,32 @@ router.post('/update', async (req, res) => {
         // room.deceased 聚合同步:活动下葬记录 deceased 空格分隔同步到 room.deceased(逻辑同下葬页修改),随事务一致 20260923 新增,
         sqlList.push(public.getRoomDeceasedSyncSql(req.data.dataBase, idRoom));
 
-        // 销带下葬并入下葬例程A统一维护管理期限(G1,口径同新建):排除被改 buried 取其余活动最早下葬日再并入本次下葬日(本次清空日期也会反映);有收款整链重排、无收款置 startDate=endDate=min 20261018 统一定义 20261018 G1 改造,
-        // 20261021 审查修复中C:读写一并收进同一事务(先锁墓位行),本事务内已插入/更新的 buried 行也会被链首取值读到,口径与新建一致,
-        const excludeIdBuried = existing && existing.length > 0 ? existing[0].idBuried : null;
+        // 销带下葬统一维护管理期限与墓位下葬态(G1,口径同新建/删除):本事务内 buried 行的插入/更新已由前面语句完成,
+        // 故直接按“有日期的活动下葬记录”统计计数与最早下葬日(与 hasActiveBurial 同一口径)——
+        // 本次补填日期计数转正即置已下葬,本次取消日期(清空)计数归零则期限归零且墓位下葬态退回未完成;
+        // 原修改分支完全不写 intoStatus(新建能置位而修改不能,取消后又残留“已下葬”),20261207 补齐为双向对齐;
+        // 20261021 审查修复中C:读写一并收进同一事务(先锁墓位行),本事务内已插入/更新的 buried 行也会被链首取值读到,
         sqlList.push(async (conn) => {
-          await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
-          const minRows = excludeIdBuried !== null
-            ? await public.queryWith(
-                conn,
-                `select min(burialDate) as minBurial from ${req.data.dataBase}.buried where idRoom = ? and isDeleted = 0 and idBuried <> ?`,
-                [idRoom, excludeIdBuried],
-              )
-            : await public.queryWith(
-                conn,
-                `select min(burialDate) as minBurial from ${req.data.dataBase}.buried where idRoom = ? and isDeleted = 0`,
-                [idRoom],
-              );
-          const anchorDay = public.feeMinDay(
-            minRows && minRows.length > 0 ? minRows[0].minBurial : null,
-            burialDate,
-          );
-          await public.applyFeePeriodRecascadeTx(conn, req.data.dataBase, idRoom, req.data.userName, anchorDay);
+          await public.runFeeChainTx(conn, {
+            dataBase: req.data.dataBase,
+            idRoom,
+            operator: req.data.userName,
+            remainSql:
+              `select count(*) as cnt, min(burialDate) as minBurial from ${req.data.dataBase}.buried ` +
+              `where isDeleted = 0 and idRoom = ? and burialDate is not null`,
+            remainParams: [idRoom],
+            onRemain: async (connection, remain) => {
+              await public.execWith(connection, [public.getUpdateByIdStatement({
+                table: req.data.dataBase + '.room',
+                operator: req.data.userName,
+                idfield: 'idRoom',
+                idvalue: idRoom,
+                intoStatus: remain > 0
+                  ? 'statusType.intoStatusEnum.buried'
+                  : 'statusType.intoStatusEnum.incomplet',
+              })]);
+            },
+          });
         });
       }
 
