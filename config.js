@@ -87,6 +87,19 @@ const config = {
   roomBatch: {
     maxCreate: toNumber(process.env.ROOM_BATCH_MAX, 1000),
   },
+  // 预定到期自动清理(20261207 新增):预定限期一过即按「取消预定」同口径软删记录并回置墓位预定态。
+  // 默认开启,RESERVE_EXPIRE_ENABLED=false 可整体关闭(如现场想改为人工处理时);
+  // dailyAt 为每日执行时刻(HH:mm,按服务器本地时区,非法值回落 00:10),startDelayMs 为启动补跑延迟
+  // (服务可能整日停机错过定时点,拉起后迟一会儿再跑一次,避开建池与登录高峰),
+  // batchSize 为单次事务处理的墓位数上限(分批提交,避免首次上线时历史积压撑成长事务),
+  // operator 为清理留痕的操作人列取值(与人工取消的用户名区分,便于事后追溯),
+  reserveExpire: {
+    enabled: process.env.RESERVE_EXPIRE_ENABLED !== 'false',
+    dailyAt: process.env.RESERVE_EXPIRE_DAILY_AT || '00:10',
+    startDelayMs: toNumber(process.env.RESERVE_EXPIRE_START_DELAY_MS, 60_000),
+    batchSize: toNumber(process.env.RESERVE_EXPIRE_BATCH_SIZE, 200),
+    operator: process.env.RESERVE_EXPIRE_OPERATOR || '系统自动清理',
+  },
   auth: {
     jwtSecret: process.env.JWT_SECRET,
     tokenExpiresIn: process.env.JWT_EXPIRES_IN || '12h',

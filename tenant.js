@@ -20,6 +20,9 @@ const tenantNamePattern = /^[a-z][a-z0-9_]{2,31}$/;
 // 已知租户库名单:来自 gm_data_000.account.dataBaseName(登录时 operator/account 已按此关联),
 // 每次刷新整体替换(Set 引用不换),刷新失败沿用上一次名单,避免数据库抖动把全站打成 401,
 let knownDatabases = new Set();
+// 纯租户库名单(只来自 account.dataBaseName,不含平台库与 .env 默认库):供定时任务逐库遍历使用——
+// 平台库 gm_data_000 虽同为 gm_data_* 形态,但它是建表模板与全局表,不应被业务定时任务扫到 20261207 新增,
+let tenantDatabases = [];
 let loadedAt = 0;
 let refreshPromise = null;
 let refreshTimer = null;
@@ -43,13 +46,20 @@ async function refresh() {
     .query('SELECT DISTINCT dataBaseName AS name FROM gm_data_000.account WHERE dataBaseName IS NOT NULL AND dataBaseName <> ""')
     .then((rows) => {
       const next = platformNames();
+      const nextTenants = [];
       (rows || []).forEach((row) => {
         const name = String((row && row.name) || '').trim();
         if (name) {
           next.add(name);
+          // 只收形态合法的库名:名单里的脏值一旦拼进定时任务的语句库前缀就是注入载体,
+          // 而 isAllowed 形态不合法时本来就不会放行,此处直接丢弃保持两份口径一致 20261207 新增,
+          if (isValidNameShape(name)) {
+            nextTenants.push(name);
+          }
         }
       });
       knownDatabases = next;
+      tenantDatabases = nextTenants;
       loadedAt = Date.now();
       return next.size;
     })
@@ -67,6 +77,11 @@ async function refresh() {
 // 名单是否已就绪(供启动检查与测试使用),
 function isLoaded() {
   return knownDatabases.size > 0;
+}
+
+//当前已登记的租户库名单(副本,防调用方改内部数组);刷新失败时沿用上一次名单,与 isAllowed 同一降级口径 20261207 新增,
+function listTenantDatabases() {
+  return tenantDatabases.slice();
 }
 
 /**
@@ -131,6 +146,7 @@ exports.startAutoRefresh = startAutoRefresh;
 exports.isAllowed = isAllowed;
 exports.isValidNameShape = isValidNameShape;
 exports.isLoaded = isLoaded;
+exports.listTenantDatabases = listTenantDatabases;
 
 // 仅测试使用:重置进程内名单,避免用例之间互相污染,
 exports.resetForTesting = function () {
@@ -139,6 +155,7 @@ exports.resetForTesting = function () {
     refreshTimer = null;
   }
   knownDatabases = new Set();
+  tenantDatabases = [];
   loadedAt = 0;
   refreshPromise = null;
 };

@@ -9,6 +9,8 @@ const device = require('./device');
 // 推广站演示预约表:启动时幂等建表,表结构变更时与 gm_data_000.sql 同步 20261130 新增
 const demoRequestTable = require('./demoRequest/table');
 // 租户库名闸门(审查修复 20261021 二轮 P0-1):验签后、业务前的单点校验,实现见 tenant.js,
+// 预定到期自动清理(lib 层不反向依赖 tenant,故这里把租户库名单以回调注入) 20261207 新增,
+const reserveExpire = require('./lib/reserveExpire');
 const tenant = require('./tenant');
 const config = require('./config');
 const requestContext = require('./requestContext');
@@ -203,6 +205,9 @@ Promise.all([
     console.log(`Server is running on port ${config.app.port}`);
     // 租户库名单周期刷新(5 分钟),新建租户无需重启, 20261021 审查修复二轮 P0-1,
     tenant.startAutoRefresh();
+    // 预定到期自动清理:每日定点 + 启动后延迟补跑一轮(上方 tenant.ensureLoaded() 已保证名单就绪);
+    // 定时器均 unref,不阻止优雅停机;RESERVE_EXPIRE_ENABLED=false 可整体关闭 20261207 新增,
+    reserveExpire.startAutoExpire({ listDatabases: () => tenant.listTenantDatabases() });
     // 敏感配置默认值告警:生产环境务必通过环境变量覆盖 20260917 新增,
     config.securityWarnings.forEach((warning) => console.warn('[security]', warning));
   });
