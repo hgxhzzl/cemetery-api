@@ -47,15 +47,15 @@ router.get('/list', async (req, res) => {
         conditions.push(`EXISTS (SELECT 1 FROM ${dataBase}.sale s WHERE s.idRoom = r.idRoom AND s.isDeleted = 0 AND ${saleDateConds.join(' AND ')})`);
         params.push(...saleDateParams);
     }
-    // 关键词：按墓区编号/购墓人/联系人组合(姓名+电话)/购墓人电话/安葬者/备注/预定人(姓名+电话)拼串包含查找
-    // 20260926 修改 20261003 加备注, 20261130 加预定人姓名与电话,
+    // 关键词：按墓区编号/编号(serialNo)/购墓人/联系人组合(姓名+电话)/购墓人电话/安葬者/备注/预定人(姓名+电话)拼串包含查找
+    // 20260926 修改 20261003 加备注, 20261130 加预定人姓名与电话, 20261207 加编号(room.serialNo,同区内唯一、可空),
     // 20261021 改造:room 列仍拼串 LIKE,sale.payerPhone 与联系人组合拆为 EXISTS 子查询(不再依赖派生表),
     // 原写法把全部字段拼成一串做 LIKE,跨字段粘连(上一字段尾 + 下一字段头)会误命中,拆开后按语义各自匹配,
     const keyword = String(req.query.keyword || '').trim();
     if (keyword) {
         const like = `%${keyword}%`;
         conditions.push(
-            `(CONCAT(COALESCE(r.xyNumber,''),COALESCE(r.buyer,''),COALESCE(r.deceased,''),COALESCE(r.remark,'')) LIKE ?` +
+            `(CONCAT(COALESCE(r.xyNumber,''),COALESCE(r.serialNo,''),COALESCE(r.buyer,''),COALESCE(r.deceased,''),COALESCE(r.remark,'')) LIKE ?` +
             ` OR EXISTS (SELECT 1 FROM ${dataBase}.sale sk WHERE sk.idRoom = r.idRoom AND sk.isDeleted = 0 AND COALESCE(sk.payerPhone,'') LIKE ?)` +
             ` OR EXISTS (SELECT 1 FROM ${dataBase}.contacts ck WHERE ck.idRoom = r.idRoom AND ck.isDeleted = 0` +
             ` AND CONCAT(COALESCE(ck.contacts,''),COALESCE(ck.contactsPhone,'')) LIKE ?)` +
@@ -116,7 +116,8 @@ router.get('/list', async (req, res) => {
         // 联系人列 20261204 改定展示格式(姓名占 4 个汉字宽 + 11 位电话,有第二个联系人时末尾加 "..."):
         // 列表只取最新一条有效联系人的姓名/电话(排序与详情联系人卡片"最新在前"一致)、有效联系人条数,
         // 以及供单元格悬停浮层展示的全部联系人整串(姓名+电话、全角「；」分隔);
-        // 均按本页行走相关子查询,不 JOIN、不派生表 20260926 修改 20261003 加 remark 20261011 加 realPrice,
+        // 均按本页行走相关子查询,不 JOIN、不派生表 20260926 修改 20261003 加 remark 20261011 加 realPrice 20261207 加 serialNo(编号列),
+        // 编号是 room 自身列(room.serialNo,空编号为空串),随行返回即可,无需子查询,
         const validContact =
             `c.idRoom = r.idRoom AND c.isDeleted = 0` +
             ` AND (COALESCE(c.contacts, '') <> '' OR COALESCE(c.contactsPhone, '') <> '')`;
@@ -129,7 +130,7 @@ router.get('/list', async (req, res) => {
         // 与本页其他跨表列一致走对本页行的相关子查询，不做 reserve 全表聚合派生表 20261129 新增,
         const latestReserve = (column) =>
             `(SELECT rs.${column} FROM ${dataBase}.reserve rs WHERE rs.idRoom = r.idRoom AND rs.isDeleted = 0 ORDER BY rs.idReserve DESC LIMIT 1)`;
-        const dataSql = `SELECT r.idRoom, r.region, r.park, r.xyNumber, r.buyer,
+        const dataSql = `SELECT r.idRoom, r.region, r.park, r.xyNumber, r.serialNo, r.buyer,
     r.reservationExpireDate,
     ${latestReserve('liaison')} AS liaison,
     ${latestReserve('liaisonPhone')} AS liaisonPhone,

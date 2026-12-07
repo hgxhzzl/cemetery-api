@@ -1434,6 +1434,8 @@ test('roomQuery/list: count 单表取数,日期与关键词走 EXISTS,不再全�
     assert.ok(countCall.sql.includes('EXISTS (SELECT 1 FROM gm_data_001.contacts ck'), '关键词应包含联系人 EXISTS');
     // 关键词加预定人姓名/电话（活动 reserve 记录，一穴一条）：销售成交后记录软删即不再命中 20261130 新增,
     assert.ok(countCall.sql.includes('EXISTS (SELECT 1 FROM gm_data_001.reserve rk'), '关键词应包含预定人/预定人电话 EXISTS');
+    // 关键词加编号(room.serialNo) 20261207 新增:count 语句不选列,这里命中只可能是关键词拼串里的编号列,
+    assert.ok(countCall.sql.includes('r.serialNo'), '关键词拼串应包含编号(serialNo)');
     assert.strictEqual((countCall.sql.match(/\?/g) || []).length, countCall.params.length, 'count 占位符与参数个数应一致');
 
     assert.ok(!dataCall.sql.includes('LEFT JOIN'), '本页取数不应再 JOIN sale/contacts');
@@ -1449,6 +1451,8 @@ test('roomQuery/list: count 单表取数,日期与关键词走 EXISTS,不再全�
     // 预定信息（预定限期 + 预定人）：限期取 room 副本，预定人/电话走活动预定记录的相关子查询 20261129 新增,
     assert.ok(dataCall.sql.includes('r.reservationExpireDate'), '预定限期应随行返回');
     assert.ok(dataCall.sql.includes('AS liaison') && dataCall.sql.includes('AS liaisonPhone'), '预定人姓名与电话应随行返回');
+    // 编号列插在预定人信息之前,取 room 自身列不走子查询 20261207 新增,
+    assert.ok(dataCall.sql.includes('r.xyNumber, r.serialNo'), '编号应随行返回且紧跟位置列');
     assert.ok(!dataCall.sql.includes('GROUP BY idRoom'), '预定人列不得回退为 reserve 全表聚合派生表');
     assert.strictEqual(dataCall.params[dataCall.params.length - 2], 20, 'pageSize 应为最后一个参数前一位');
     assert.strictEqual(dataCall.params[dataCall.params.length - 1], 20, 'offset 应为 (current-1)*pageSize');
