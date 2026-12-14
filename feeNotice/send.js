@@ -160,6 +160,13 @@ router.post('/send', async (req, res) => {
         }
 
         const noticeType = text(room.noticeType) || feeNotice.NOTICE_TYPE.before30;
+        // 按轮次校验模板(20261214 调整):只配了「到期前」时逾期行在这里就跳过。
+        // 必须放在抢台账之前——先占位再跳会停在 sending,10 分钟后被清成 uncertain,对账时像「发了但不知道结果」
+        const templateCode = noticeType === feeNotice.NOTICE_TYPE.after30 ? conf.templateAfter : conf.templateBefore;
+        if (!templateCode && !conf.dryRun) {
+          skip(idRoom, noticeType === feeNotice.NOTICE_TYPE.after30 ? '未配置到期后提醒模板' : '未配置到期前提醒模板');
+          continue;
+        }
         const anchorDate = room.endDate;
         const claimParams = [
           idRoom, noticeType, anchorDate, text(room.region), text(room.park), text(room.xyNumber),
@@ -191,7 +198,6 @@ router.post('/send', async (req, res) => {
           continue;
         }
 
-        const templateCode = noticeType === feeNotice.NOTICE_TYPE.after30 ? conf.templateAfter : conf.templateBefore;
         const tel = await resolveContactPhone(dataBase, room.region, conf.contactPhone);
         const submitResult = await sms.submit({
           phone,

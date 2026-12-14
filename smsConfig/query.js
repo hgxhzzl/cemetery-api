@@ -37,6 +37,9 @@ router.get('/query', async (req, res) => {
         // 园方拿这串去阿里云控制台粘贴,不手拼、不抄错
         reportUrl: smsConfig.buildReportUrl(dataBase, conf.reportToken, req),
         channelReady: conf.channelReady,
+        // 按轮次就绪(20261214 新增):两条模板分别就绪,页面据此提示“逾期催缴暂不可用”
+        beforeReady: conf.beforeReady,
+        afterReady: conf.afterReady,
         reportReady: conf.reportReady,
         dryRun: conf.dryRun,
         missing: conf.missing,

@@ -127,6 +127,8 @@ router.post('/save', async (req, res) => {
   }
 
   // enabled=1 的必填校验:密钥按“本次新填的”或“库里已存且能解密的”算
+  // 「到期后 30 天模板」不在此列(20261214 调整):逾期催缴属第二阶段,园方先报备「到期前」一条即可开通;
+  // 缺该模板时发送逾期轮次会逐条跳过并回原因,不会误用到期前文案
   if (values.enabled === 1) {
     const effectiveSecret = rawSecret || (current.secretError ? '' : current.accessKeySecret);
     const required = [
@@ -134,7 +136,6 @@ router.post('/save', async (req, res) => {
       ['accessKeySecret', effectiveSecret, 'AccessKey Secret'],
       ['signName', values.signName, '短信签名'],
       ['templateBefore', values.templateBefore, '到期前 30 天模板'],
-      ['templateAfter', values.templateAfter, '到期后 30 天模板'],
       ['contactPhone', values.contactPhone, '联系电话'],
     ];
     required.forEach(([field, value, label]) => {

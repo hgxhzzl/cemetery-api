@@ -47,6 +47,10 @@ router.get('/summary', async (req, res) => {
         ...counts,
         // 未配置通道时 channelReady=false,前端发送按钮置灰并提示“未配置短信通道”,绝不假装可用
         channelReady: conf.channelReady,
+        // 按轮次就绪(20261214 新增):到期前/到期后各自独立,只报备了一条模板时
+        // 前端可把对应「提醒范围」置灰,而不是让园方勾完一批才在发送结果里看到跳过
+        beforeReady: conf.beforeReady,
+        afterReady: conf.afterReady,
         reportReady: conf.reportReady,
         dryRun: conf.dryRun,
         // 缺失项供页面直接列出“缺:签名、模板(后 30 天)”,不让园方对着一个开关猜
