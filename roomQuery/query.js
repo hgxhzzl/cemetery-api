@@ -66,7 +66,8 @@ router.get('/list', async (req, res) => {
     }
 
     // 状态多选过滤：8 个复选框(已/未销售、已/未预定、已/未下葬、已/未迁出)每个单独按 room 对应状态列成一组,
-    // 勾选的所有组取并集(union all 去重：命中任一选中状态即纳入，全部不勾则状态维度不限) 20260924 新增 20261012 改为并集,
+    // 勾选的所有组取交集(同时命中全部选中状态才纳入，全部不勾则状态维度不限) 20260924 新增 20261012 改为并集 20261212 改回交集,
+    // 同一维度的已/未两项互补(如已销售+未销售),同时勾选在交集口径下恒为空结果,属正常的逻辑矛盾,由勾选交互自行规避,
     // 已/未销售改判 room.saleStatus(不再用 sale 联表)，未销售=非已销售(含空值与历史 reserve 脏值) 20261012 新增,
     const statusConds = [];
     if (String(req.query.sold || '') === 'true') {
@@ -93,9 +94,9 @@ router.get('/list', async (req, res) => {
     if (String(req.query.notOut || '') === 'true') {
         statusConds.push("(r.transferOutStatus IS NULL OR r.transferOutStatus <> 'statusType.transferOutStatusEnum.out')");
     }
-    // 多组间 OR(并集)，整体作为一个条件与区域/园区/日期/关键词等其他条件 AND 拼接 20261012 新增,
+    // 多组间 AND(交集)，整体作为一个条件与区域/园区/日期/关键词等其他条件 AND 拼接 20261012 新增 20261212 由 OR 改为 AND,
     if (statusConds.length > 0) {
-        conditions.push(`(${statusConds.join(' OR ')})`);
+        conditions.push(`(${statusConds.join(' AND ')})`);
     }
 
 

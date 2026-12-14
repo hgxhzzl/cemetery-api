@@ -458,7 +458,7 @@ test('gravePlotBusiness/delete: type=sale 拒绝走通用删除,且不发出写�
   }
 });
 
-test('gravePlotBusiness/save insert(buried): 下葬 + 锚定日期 + 墓位置已下葬 + deceased聚合 + 联系人新增 + contacts聚合,同一事务', async () => {
+test('gravePlotBusiness/save insert(buried): 下葬登记 + 墓位置已下葬 + deceased聚合 + 联系人新增 + contacts聚合,同一事务(不触碰管理期限)', async () => {
   // 原 /api/buried-save(墓区下葬登记页)已于三轮下线,单条下葬记录的写唯一入口是墓位业务的下葬形态;
   // 联系人匹配查询返回空 → 走"名/电话均不存在则新增"分支,
   const mockPool = createMockPool([]);
@@ -489,19 +489,18 @@ test('gravePlotBusiness/save insert(buried): 下葬 + 锚定日期 + 墓位置�
 
     const calls = mockPool.calls;
     const sqls = calls.map((call) => call.sql);
-    // 1. 锚定日先查最早下葬日(与本次下葬日取小),联系人匹配读在事务内随后在列
-    assert.ok(sqls.some((sql) => sql.includes('select min(burialDate)')));
+    // 1. 联系人匹配读在事务内(链首解析与期限重排已从下葬入口整体摘除,不再查最早下葬日),
     assert.ok(sqls.some((sql) => sql.includes('gm_data_001.contacts') && sql.includes('idRoom = ?')));
     // 2. 插入下葬记录
     const buriedInsert = calls.find((call) => call.sql.includes('insert into gm_data_001.buried'));
     assert.ok(buriedInsert);
     assert.ok(!buriedInsert.sql.includes('reservationExpireDate'), '下葬 INSERT 不得包含 reserve 专属列');
-    // 3. 管理费起止锚定链:重排需先读活动收款行,再写 room 起止(20261018 ⑤ 改版后不再直写 coalesce(endDate)
-    assert.ok(sqls.some((sql) => sql.includes('from gm_data_001.adminfee') && sql.includes('order by createDate asc')));
-    // 20261021 审查修复中C:费用链的读全部落在事务内且先锁墓位行,收款行读取同样带行锁,
-    assert.ok(sqls.some((sql) => sql.includes('gm_data_001.room where idRoom = ? for update')));
-    assert.ok(sqls.some((sql) => sql.includes('order by createDate asc, idAdminfee asc for update')));
-    assert.ok(sqls.some((sql) => sql.includes('gm_data_001.room set startDate')));
+    // 3. 20261212 口径再收紧:下葬新增只作事实登记——既不解析链首、也不读写 adminfee,
+    // 更不重写 room.startDate/endDate(期限调整请走「管理期修改」页),
+    assert.ok(!sqls.some((sql) => sql.includes('select min(burialDate)')), '下葬新增不应再解析链首最早下葬日');
+    assert.ok(!sqls.some((sql) => sql.includes('gm_data_001.adminfee')), '下葬新增不应读写收款链');
+    assert.ok(!sqls.some((sql) => /room set startDate/.test(sql)), '下葬新增不应重写 room.startDate');
+    assert.ok(!sqls.some((sql) => /room set endDate/.test(sql)), '下葬新增不应重写 room.endDate');
     // 4. 墓位置已下葬
     const roomUpdate = calls.find(
       (call) => call.sql.includes('gm_data_001.room set') && call.params.includes('statusType.intoStatusEnum.buried'),
@@ -559,6 +558,8 @@ test('gravePlotBusiness/save insert(sale): 统一模型带 reservationExpireDate
         contactsIDCard: '',
         remark: '',
         reservationExpireDate: '',
+        // 销售日期自 20261212 起为销售形态必填项(链首锚点),缺失直接 400,本用例需带上, 20261212 对齐,
+        createDate: '2026-02-03',
       }),
     });
     assert.strictEqual(response.status, 200);
@@ -1041,9 +1042,10 @@ test('gravePlotBusiness/save update(sale): 下葬日期/死亡日期留空时绑
       ['FROM gm_data_001.sale', [{ oldPayer: '张三', idRoom: 1000001 }]],
       ['select region from', [{ region: '福东' }]],
       ['select idRoom from', []],
-      // 本行原本无下葬日期:属于“未填过日期的常规修改”,不进取消前置校验 20261207 口径,
-      ['SELECT idBuried', [{ idBuried: 3000001, burialDate: null }]],
-      ['select count(*) as cnt, min(burialDate)', [{ cnt: 0, minBurial: null }]],
+      // 本行原本无下葬日期:属于“未填过日期的常规修改” 20261212 拆护栏后不再回取原下葬日,
+      ['SELECT idBuried', [{ idBuried: 3000001 }]],
+      ['select count(*) as cnt from', [{ cnt: 0 }]],
+      ['from gm_data_001.adminfee', []],
     ],
   });
   database.setPoolForTesting(mockPool);
@@ -1070,6 +1072,7 @@ test('gravePlotBusiness/save update(sale): 下葬日期/死亡日期留空时绑
         deceasedIDCard: '',
         deceasedRelation: '',
         remark: '',
+        createDate: '2022-01-01',
       }),
     });
     assert.strictEqual(response.status, 200);
@@ -1092,30 +1095,39 @@ test('gravePlotBusiness/save update(sale): 下葬日期/死亡日期留空时绑
     assert.strictEqual(findParam('deathDate'), null);
     // 20261207 取消下葬日期的联动口径:链首统计一律只认“有日期的活动下葬记录”,本行日期置空后计数归零,
     // 墓位下葬态必须随后退回未完成(原修改分支完全不写 intoStatus,会残留“已下葬”),
-    const chainQuery = mockPool.calls.find((call) => call.sql.includes('select count(*) as cnt, min(burialDate)'));
+    const chainQuery = mockPool.calls.find((call) => call.sql.includes('select count(*) as cnt from'));
     assert.ok(chainQuery && chainQuery.sql.includes('burialDate is not null'), '链首未按“有日期下葬记录”统计');
     const statusReset = mockPool.calls.find(
       (call) => call.sql.includes('gm_data_001.room set') && call.params.includes('statusType.intoStatusEnum.incomplet'),
     );
     assert.ok(statusReset, '取消下葬日期未回置墓位下葬态');
-    // 无锚定下葬时管理期限归零(Rule2;本用例无活动收款行,软删语句命中 0 行) 20261207 断言,
-    assert.ok(mockPool.calls.some((call) => call.sql.includes('gm_data_001.room set startDate = null')));
+    // 20261212 调整:修改销售不参与期限重排——下葬日期清空既不得触发归零分支(Rule2),也不得按销售日期重写起止,
+    // room.startDate/endDate 与该墓位 adminfee 起止一律保持库中现值(保护「管理期修改」录入的人工值),
+    assert.ok(
+      !mockPool.calls.some((call) => /room set startDate/.test(call.sql)),
+      '修改销售不应重写 room 起止',
+    );
+    assert.ok(
+      !mockPool.calls.some((call) => call.sql.includes('gm_data_001.adminfee set')),
+      '修改销售不应重排收款起止',
+    );
   } finally {
     server.close();
   }
 });
 
-test('gravePlotBusiness/save update(sale): 取消下葬日期但墓位已有活动收款记录时拒绝保存', async () => {
-  // 无锚定下葬时期限重排会按 Rule2 软删全部活动收款记录——与收款侧“无埋不可收款”校验对称,
-  // 有收款时反向也需拦住,避免收款数据被静默作废 20261207 新增,
+test('gravePlotBusiness/save update(sale): 取消下葬日期不再被收款记录拦住,修改销售不重排管理期限', async () => {
+  // 原“无锚定下葬且存在收款则 400”护栏自 20261212 拆除:链首改为销售日期后,取消下葬只是事实登记的撤销,
+  // 不再静默作废收款数据,因此无须拦下;下面故意让该墓位有活动收款行, 20261212 改锚,
   const mockPool = createMockPool({
     routes: [
       ['FROM gm_data_001.sale', [{ oldPayer: '张三', idRoom: 1000001 }]],
       ['select region from', [{ region: '福东' }]],
-      ['SELECT idBuried', [{ idBuried: 3000001, burialDate: '2026-01-05 00:00:00' }]],
-      // 排除本行后无其他“有日期的活动下葬记录”,但该墓位仍有活动收款记录,
-      ['from gm_data_001.buried where idRoom = ? and isDeleted = 0 and burialDate is not null and idBuried <> ?', []],
-      ['from gm_data_001.adminfee', [{ hit: 1 }]],
+      ['SELECT idBuried', [{ idBuried: 3000001 }]],
+      ['select idRoom from', []],
+      // 本墓位仍有活动收款记录:现在不会被拦在门口;且修改销售不读收款链,该路由仅用于验证“不起重排语句”,
+      ['from gm_data_001.adminfee', [{ idAdminfee: 9, termYears: 5, startDate: '2019-01-01', endDate: '2024-01-01' }]],
+      ['select count(*) as cnt from', [{ cnt: 0 }]],
     ],
   });
   database.setPoolForTesting(mockPool);
@@ -1135,19 +1147,31 @@ test('gravePlotBusiness/save update(sale): 取消下葬日期但墓位已有活�
         payee: '李四',
         serialNo: '000123',
         deceased: '王五',
-        // 原本已填下葬日期,本次清空(前端 clearable 回传空串) 20261207 新增,
+        // 本次提交清空下葬日期(前端 clearable 回传空串) 20261207 场景保留, 20261212 改口径,
         burialDate: '',
         deathDate: '',
         deceasedIDCard: '',
         deceasedRelation: '',
         remark: '',
+        createDate: '2023-07-08',
       }),
     });
-    assert.strictEqual(response.status, 400);
+    assert.strictEqual(response.status, 200);
     const body = await response.json();
-    assert.ok(String(body.error).includes('管理费收款'), '拒绝文案未说明收款记录冲突');
-    // 必须在下发任何写语句前拦住(不得出现 buried 更新与事务语句), 20261207 断言,
-    assert.ok(!mockPool.calls.some((call) => call.sql.includes('gm_data_001.buried set')), '校验未拦住已下发 buried 更新');
+    assert.strictEqual(body.code, 0);
+    // 写语句照常下发:buried 行下葬日期置 null,不再存在“排除本行的下葬存在性”查询,
+    const buriedUpdate = mockPool.calls.find((call) => call.sql.includes('gm_data_001.buried set'));
+    assert.ok(buriedUpdate, '取消下葬日期应下发 buried 更新');
+    assert.ok(!mockPool.calls.some((call) => call.sql.includes('and burialDate is not null and idBuried <> ?')), '已拆除的护栏不应再读存在性');
+    // 20261212 调整:修改销售不碰期限——既有收款行不得被重排,room 起止也不得按销售日期重写,
+    assert.ok(
+      !mockPool.calls.some((call) => call.sql.includes('gm_data_001.adminfee set')),
+      '修改销售不应改写既有收款起止',
+    );
+    assert.ok(
+      !mockPool.calls.some((call) => /room set startDate/.test(call.sql)),
+      '修改销售不应重写 room 起止',
+    );
   } finally {
     server.close();
   }
@@ -1159,8 +1183,8 @@ test('gravePlotBusiness/save update(sale): 修改时补填下葬日期同步置�
     routes: [
       ['FROM gm_data_001.sale', [{ oldPayer: '张三', idRoom: 1000001 }]],
       ['select region from', [{ region: '福东' }]],
-      ['SELECT idBuried', [{ idBuried: 3000001, burialDate: null }]],
-      ['select count(*) as cnt, min(burialDate)', [{ cnt: 1, minBurial: '2026-01-05' }]],
+      ['SELECT idBuried', [{ idBuried: 3000001 }]],
+      ['select count(*) as cnt from', [{ cnt: 1 }]],
       ['gm_data_001.adminfee', []],
     ],
   });
@@ -1186,6 +1210,7 @@ test('gravePlotBusiness/save update(sale): 修改时补填下葬日期同步置�
         deceasedIDCard: '',
         deceasedRelation: '',
         remark: '',
+        createDate: '2021-11-01',
       }),
     });
     assert.strictEqual(response.status, 200);
@@ -1193,7 +1218,11 @@ test('gravePlotBusiness/save update(sale): 修改时补填下葬日期同步置�
       (call) => call.sql.includes('gm_data_001.room set') && call.params.includes('statusType.intoStatusEnum.buried'),
     );
     assert.ok(statusSet, '补填下葬日期未置墓位已下葬');
-    assert.ok(mockPool.calls.some((call) => call.sql.includes('gm_data_001.room set startDate = ?')), '期限未按下葬日锚定');
+    // 20261212 调整:补填下葬日期只同步下葬态,不再写 room 起止(链重排已从修改分支移除),
+    assert.ok(
+      !mockPool.calls.some((call) => /room set startDate/.test(call.sql)),
+      '修改销售不应重写 room 起止',
+    );
   } finally {
     server.close();
   }
@@ -1207,9 +1236,9 @@ test('gravePlotBusiness/save update(sale): 本行原本无下葬日期时留空�
       ['FROM gm_data_001.sale', [{ oldPayer: '张三', idRoom: 1000001 }]],
       ['select region from', [{ region: '福东' }]],
       ['select idRoom from', []],
-      ['SELECT idBuried', [{ idBuried: 3000001, burialDate: null }]],
-      ['from gm_data_001.adminfee', [{ hit: 1 }]],
-      ['select count(*) as cnt, min(burialDate)', [{ cnt: 0, minBurial: null }]],
+      ['SELECT idBuried', [{ idBuried: 3000001 }]],
+      ['from gm_data_001.adminfee', []],
+      ['select count(*) as cnt from', [{ cnt: 0 }]],
     ],
   });
   database.setPoolForTesting(mockPool);
@@ -1234,10 +1263,11 @@ test('gravePlotBusiness/save update(sale): 本行原本无下葬日期时留空�
         deceasedIDCard: '',
         deceasedRelation: '',
         remark: '',
+        createDate: '2024-03-03',
       }),
     });
     assert.strictEqual(response.status, 200);
-    assert.ok(!mockPool.calls.some((call) => call.sql.includes('and burialDate is not null and idBuried <> ?')), '未发生取消不应读取消校验用存在性查询');
+    assert.ok(!mockPool.calls.some((call) => call.sql.includes('and burialDate is not null and idBuried <> ?')), '已拆除的护栏不应再读存在性');
   } finally {
     server.close();
   }
@@ -1277,10 +1307,11 @@ test('transferOut/delete: 软删迁出 + 无剩余活动记录时墓位回置未
 });
 
 test('gravePlotBusiness/delete(type=adminfee): 校验归属后软删收款 + 删后重排管理期限,同一事务', async () => {
-  // 首条按 idAdminfee 取归属墓位;链首从活动下葬日取;剩余活动收款行为空(删后无收款)
+  // 首条按 idAdminfee 取归属墓位;墓位尚未定锚(room.startDate 为空)→链首回落活动下葬日;剩余活动收款行为空(删后无收款)
   const mockPool = createMockPool({
     routes: [
       ['select idRoom from gm_data_001.adminfee', [{ idRoom: '1000001' }]],
+      ['select startDate from gm_data_001.room', []],
       ['from gm_data_001.adminfee', []],
       ['from gm_data_001.buried', [{ minBurial: '2020-01-01' }]],
     ],
@@ -1305,13 +1336,60 @@ test('gravePlotBusiness/delete(type=adminfee): 校验归属后软删收款 + 删
     assert.ok(calls[0].sql.includes('select idRoom from gm_data_001.adminfee'));
     // 2. 软删收款记录(idAdminfee 参数化,值以字符串形式传递)
     assert.ok(calls.some((call) => call.sql.includes('gm_data_001.adminfee set') && call.params.includes('9')));
-    // 3. 删后按剩余活动记录重排管理期限(无剩余 + 有下葬锤点 → startDate/endDate = 锤点)
+    // 3. 删后按剩余活动记录重排(无剩余 + 链首落到下葬锚点 → 只回写 room.endDate=锚点),
+    // 20261212 口径:收款增删改不得重写 room.startDate(管理期人工值保护),
     const periodUpdate = calls.find(
-      (call) => call.sql.includes('gm_data_001.room set startDate = ?, endDate = ?') && call.params.includes('2020-01-01'),
+      (call) => call.sql.includes('gm_data_001.room set endDate = ?') && call.params.includes('2020-01-01'),
     );
     assert.ok(periodUpdate);
+    assert.ok(!calls.some((call) => /room set startDate/.test(call.sql)), '收款删除不应重写 room.startDate');
   } finally {
     server.close();
+  }
+});
+
+// 20261213 链首口径:收款删除后的整链重排以 room.startDate 为锚,命中即短路,不再读销售/下葬表,
+test('gravePlotBusiness/delete(type=adminfee): 删后重排以 room.startDate 为链首', async () => {
+  const mockPool = createMockPool({
+    routes: [
+      ['select idRoom from gm_data_001.adminfee', [{ idRoom: '1000001' }]],
+      ['select startDate from gm_data_001.room', [{ startDate: '2021-07-08' }]],
+      // 删后仍剩一条活动收款,库中旧起止偏离链值,应按新锚点顺延,
+      ['from gm_data_001.adminfee', [{ idAdminfee: 7, termYears: 3, startDate: '2010-01-01', endDate: '2013-01-01' }]],
+      ['from gm_data_001.sale', [{ createDate: '2015-01-01' }]],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const gravePlotBusinessDelete = require('../gravePlotBusiness/delete');
+  const { server, base } = startServer(gravePlotBusinessDelete, '/api/gravePlotBusiness-delete-roomanchor');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-delete-roomanchor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'adminfee', idRoom: 1000001, idAdminfee: 9 }),
+    });
+    assert.strictEqual(response.status, 200);
+
+    const calls = mockPool.calls;
+    // ① 链首取 room.startDate:三年一期从 2021-07-08 顺至 2024-07-08(首条 adminfee 更新语句是软删,此处只看改起止的那条),
+    const feeUpdate = calls.find(
+      (call) => call.sql.includes('update gm_data_001.adminfee set') && call.sql.includes('startDate'),
+    );
+    assert.ok(feeUpdate, '剩余收款行应按链首重排');
+    assert.ok(feeUpdate.params.includes('2021-07-08') && feeUpdate.params.includes('2024-07-08'), `链首应为 room.startDate:${feeUpdate.params}`);
+    // ② room.endDate=链尾,startDate 不动,
+    const periodUpdate = calls.find(
+      (call) => call.sql.includes('gm_data_001.room set endDate = ?') && call.params.includes('2024-07-08'),
+    );
+    assert.ok(periodUpdate, '应回写 room.endDate=链尾');
+    assert.ok(!calls.some((call) => /room set startDate/.test(call.sql)), '收款删除不应重写 room.startDate');
+    // ③ 命中短路:不应再读销售表与最早下葬日,
+    assert.ok(!calls.some((call) => call.sql.includes('gm_data_001.sale')), '链首命中 room.startDate 后不应再读销售记录');
+    assert.ok(!calls.some((call) => call.sql.includes('select min(burialDate)')), '链首命中 room.startDate 后不应再读下葬日期');
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
   }
 });
 
@@ -1457,6 +1535,55 @@ test('roomQuery/list: count 单表取数,日期与关键词走 EXISTS,不再全�
     assert.strictEqual(dataCall.params[dataCall.params.length - 2], 20, 'pageSize 应为最后一个参数前一位');
     assert.strictEqual(dataCall.params[dataCall.params.length - 1], 20, 'offset 应为 (current-1)*pageSize');
     assert.strictEqual((dataCall.sql.match(/\?/g) || []).length, dataCall.params.length, '页查询占位符与参数个数应一致');
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 状态多选组间关系 20261212 由并集改为交集:勾选的每一组必须同时成立;用三个正向状态(组内不含 OR)断言组间以 AND 连接,
+// 防止误退回 OR 导致"命中任一即入选"的宽结果,同时钉住含 OR 的"未XX"子条件自带括号(否则与 AND 混排会因优先级错位放大结果),
+test('roomQuery/list: 多个状态勾选之间取交集(AND)而非并集', async () => {
+  const mockPool = createMockPool({
+    routes: [['COUNT(*) AS total', [{ total: 3 }]], ['FROM gm_data_001.room r WHERE', []]],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const roomQuery = require('../roomQuery/query');
+  const { server, base } = startServer(roomQuery, '/api/room-query');
+  const countCalls = () => mockPool.calls.filter((call) => call.sql.includes('COUNT(*) AS total'));
+  try {
+    const positive = await fetch(
+      `${base}/api/room-query/list?region=%E7%A6%8F%E4%B8%9C&sold=true&reserved=true&buried=true&current=1&pageSize=20`,
+    );
+    assert.strictEqual(positive.status, 200);
+    const positiveSql = countCalls()[0].sql;
+    // statusConds 的入组顺序为 sold → reserved → buried,三组应相邻以 AND 连接,
+    assert.ok(
+      positiveSql.includes(
+        "r.saleStatus = 'statusType.saleStatusEnum.sold' AND r.reserveStatus = 'statusType.reserveStatusEnum.reserved' AND r.intoStatus = 'statusType.intoStatusEnum.buried'",
+      ),
+      `勾选组之间应为 AND(交集),实际: ${positiveSql}`,
+    );
+    assert.ok(positiveSql.includes('AND (r.saleStatus'), '状态组应整体加括号后与其它条件 AND 拼接');
+
+    const negative = await fetch(
+      `${base}/api/room-query/list?region=%E7%A6%8F%E4%B8%9C&unsold=true&notBuried=true&current=1&pageSize=20`,
+    );
+    assert.strictEqual(negative.status, 200);
+    const negativeSql = countCalls()[countCalls().length - 1].sql;
+    assert.ok(
+      negativeSql.includes(
+        "(r.saleStatus IS NULL OR r.saleStatus <> 'statusType.saleStatusEnum.sold') AND (r.intoStatus IS NULL OR r.intoStatus <> 'statusType.intoStatusEnum.buried')",
+      ),
+      `未XX 子条件的 OR 必须被括号包住,实际: ${negativeSql}`,
+    );
+
+    // 全部不勾时状态维度不拼条件(保持不限),不应凭空多出括号段,
+    const none = await fetch(`${base}/api/room-query/list?region=%E7%A6%8F%E4%B8%9C&current=1&pageSize=20`);
+    assert.strictEqual(none.status, 200);
+    const noneSql = countCalls()[countCalls().length - 1].sql;
+    assert.ok(!noneSql.includes('saleStatus'), '未勾选任何状态时不得拼状态条件');
   } finally {
     server.close();
     database.resetPoolForTesting();
@@ -2142,5 +2269,615 @@ test('P1-3 详情聚合: 宽松口径只放宽菜单层,限定区域操作员读
     assert.strictEqual(ok.status, 200, '同区域墓位的详情取数应正常放行');
   } finally {
     allowed.server.close();
+  }
+});
+
+// 「开始日期为空」(待补建)开关 20261213 新增:勾选后只列已销售且 startDate IS NULL 的墓位,并同时接管结束日期维度
+// (既不要求 endDate 非空,也不套用所选日期);未勾选时既有查询口径完全不变,
+test('managementPeriod/list: emptyStartDate 筛未定锚墓位并跳过结束日期条件', async () => {
+  const mockPool = createMockPool({
+    routes: [
+      ['COUNT(*) AS total', [{ total: 2 }]],
+      ['FROM gm_data_001.room r', [{ idRoom: 1000001 }]],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const managementPeriodQuery = require('../managementPeriod/query');
+  const { server, base } = startServer(managementPeriodQuery, '/api/management-period-query');
+  const countCalls = () => mockPool.calls.filter((call) => call.sql.includes('COUNT(*) AS total'));
+  try {
+    const plain = await fetch(
+      `${base}/api/management-period-query/list?region=%E7%A6%8F%E4%B8%9C&endDate=2026-01-31&current=1&pageSize=20`,
+    );
+    assert.strictEqual(plain.status, 200);
+    const plainSql = countCalls()[0].sql;
+    assert.ok(plainSql.includes('r.endDate IS NOT NULL'), '未勾选时应保留结束日期非空条件');
+    assert.ok(plainSql.includes('r.endDate < ?'), '未勾选时应按所选结束日期过滤');
+    assert.ok(!plainSql.includes('r.startDate IS NULL'), '未勾选时不得拼开始日期为空条件');
+    assert.ok(!plainSql.includes('saleStatus'), '未勾选时不得拼销售状态条件');
+
+    const empty = await fetch(
+      `${base}/api/management-period-query/list?region=%E7%A6%8F%E4%B8%9C&endDate=2026-01-31&emptyStartDate=1&current=1&pageSize=20`,
+    );
+    assert.strictEqual(empty.status, 200);
+    const emptyCall = countCalls()[countCalls().length - 1];
+    assert.ok(emptyCall.sql.includes('r.startDate IS NULL'), '勾选后应拼开始日期为空条件');
+    // 待补建清单限定已销售:未开单与已取消销售的墓位本来就没有管理期,列出来只会干扰人工补建 20261213 补充,
+    assert.ok(
+      emptyCall.sql.includes("r.saleStatus = 'statusType.saleStatusEnum.sold'"),
+      `勾选后应只列已销售墓位:${emptyCall.sql}`,
+    );
+    assert.ok(!emptyCall.sql.includes('r.endDate IS NOT NULL'), '勾选后不应再要求结束日期非空');
+    assert.ok(!emptyCall.sql.includes('r.endDate < ?'), '勾选后不应套用所选结束日期');
+    assert.ok(
+      !emptyCall.params.some((param) => String(param).startsWith('2026-01-31')),
+      `所选结束日期不应再入参:${emptyCall.params}`,
+    );
+    // 区域隔离不受开关影响:region 仍作为参数下发,
+    assert.ok(emptyCall.params.includes('福东'), '区域条件应仍随开关生效');
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 管理期修改(20261212 由「只直写 room.endDate、不联动收款」改为「写 room.startDate 并整链顺延收款」):
+// 断言 ①period_change 落的是新旧开始日期列 ②先锁墓位行再读活动收款行 ③收款按升序逐条顺延 ④room 起止一并回写,
+test('managementPeriod/save update: 以新开始日期为锚顺延收款链并回写墓位起止日期', async () => {
+  const mockPool = createMockPool({
+    routes: [
+      [
+        'from gm_data_001.adminfee',
+        [
+          { idAdminfee: 11, termYears: 5, startDate: '2020-01-01 00:00:00', endDate: '2025-01-01 00:00:00' },
+          { idAdminfee: 12, termYears: 3, startDate: '2025-01-01 00:00:00', endDate: '2028-01-01 00:00:00' },
+        ],
+      ],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const managementPeriodSave = require('../managementPeriod/save');
+  const { server, base } = startServer(managementPeriodSave, '/api/management-period-save');
+  try {
+    const response = await fetch(`${base}/api/management-period-save/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idRoom: 7, oldStartDate: '2020-01-01', newStartDate: '2022-06-01', reason: '顺延验证' }),
+    });
+    assert.strictEqual(response.status, 200);
+    const calls = mockPool.calls;
+
+    // 1. 变更登记写新列名,旧的结束日期列名不得再出现在语句里(列名残留会直接 Unknown column 报错),
+    const changeInsert = calls.find((call) => call.sql.includes('insert into gm_data_001.period_change'));
+    assert.ok(changeInsert, '应新增 period_change 变更记录');
+    assert.ok(
+      changeInsert.sql.includes('oldStartDate') && changeInsert.sql.includes('newStartDate'),
+      `变更列应为新旧开始日期:${changeInsert.sql}`,
+    );
+    assert.ok(!/enddate/i.test(changeInsert.sql), `不应再写入结束日期列:${changeInsert.sql}`);
+    assert.ok(changeInsert.params.includes('2022-06-01'), '新开始日期应作为参数写入');
+
+    // 2. 读→算→写前先锁墓位行(与并发的收款/下葬重排串行化),再锁读活动收款行,
+    assert.ok(
+      calls.some((call) => call.sql.includes('from gm_data_001.room where idRoom = ? for update')),
+      '应先锁墓位行',
+    );
+    assert.ok(
+      calls.some((call) => call.sql.includes('from gm_data_001.adminfee') && call.sql.includes('for update')),
+      '应加锁读取活动收款行',
+    );
+
+    // 3. 两条收款均偏离原链值故都被更新:第一条起=新锚点、止=+5 年;第二条起=前条止、止=+3 年,
+    const feeUpdates = calls.filter((call) => call.sql.includes('update gm_data_001.adminfee'));
+    assert.strictEqual(feeUpdates.length, 2, '两条收款记录应按新锚点顺延后全部更新');
+    assert.ok(feeUpdates[0].params.includes('2022-06-01') && feeUpdates[0].params.includes('2027-06-01'), '首条应顺延为 2022-06-01~2027-06-01');
+    assert.ok(feeUpdates[1].params.includes('2027-06-01') && feeUpdates[1].params.includes('2030-06-01'), '次条应接在前条止日期后顺延至 2030-06-01');
+
+    // 4. room 起止一并回写:startDate=新锚点、endDate=链尾(结束日期改由收款期限派生,不再由本页直写),
+    const roomUpdate = calls.find((call) => call.sql.includes('update gm_data_001.room set startDate'));
+    assert.ok(roomUpdate, '应回写 room 的起止日期');
+    assert.ok(roomUpdate.sql.includes('endDate'), '结束日期应随之回写为链尾');
+    assert.ok(roomUpdate.params.includes('2022-06-01') && roomUpdate.params.includes('2030-06-01'), '墓位起止应为锚点~链尾');
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 管理期修改的参数边界:newStartDate 缺失/空串必须 400 且不发出任何写库语句(空串直接入 datetime 会报 Incorrect value),
+test('managementPeriod/save update: 缺新开始日期时 400 且不发写库语句', async () => {
+  const mockPool = createMockPool([]);
+  database.setPoolForTesting(mockPool);
+
+  const managementPeriodSave = require('../managementPeriod/save');
+  const { server, base } = startServer(managementPeriodSave, '/api/management-period-save');
+  try {
+    const response = await fetch(`${base}/api/management-period-save/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idRoom: 7, oldStartDate: '2020-01-01', newStartDate: '', reason: '缺日期' }),
+    });
+    assert.strictEqual(response.status, 400);
+    const body = await response.json();
+    assert.ok(body.error.includes('newStartDate'), `拒绝原因应点明字段名:${body.error}`);
+    assert.ok(
+      !mockPool.calls.some((call) => /insert into|update gm_data/.test(String(call.sql))),
+      '参数非法时不应发出任何写库语句',
+    );
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 墓位销售页开放创建日期人工录入(20261212 新增):新建销售时表单值必须落 sale.createDate,
+// 而不是被 getInsertStatement 的服务端审计时间覆盖;留空时仍回退服务端当前时间(不给空值落库的机会),
+// sale 的联动写入(buried/contacts)不受该开口影响,不得跟着改用人工日期,
+const buildSaleInsertBody = (createDate) => JSON.stringify({
+  type: 'sale',
+  idRoom: '1000001',
+  realPrice: 8800,
+  payer: '张三',
+  payerPhone: '13800138000',
+  payerIDCard: '110101199001011234',
+  serialNo: '000123',
+  payee: '收款员',
+  deceased: '李四',
+  burialDate: '',
+  createDate,
+});
+
+test('gravePlotBusiness/save insert(sale): 销售日期随单落 sale.createDate 并作为管理期限链首', async () => {
+  const mockPool = createMockPool({
+    routes: [
+      // 墓位上已有五年期收款记录:销售新建应以其为链尾重排,链首取本次销售日期,
+      ['from gm_data_001.adminfee', [{ idAdminfee: 9, termYears: 5, startDate: '2018-01-01', endDate: '2023-01-01' }]],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const gravePlotBusinessSave = require('../gravePlotBusiness/save');
+  const { server, base } = startServer(gravePlotBusinessSave, '/api/gravePlotBusiness-sale-create');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-sale-create/insert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: buildSaleInsertBody('2022-03-05'),
+    });
+    assert.strictEqual(response.status, 200);
+
+    const saleInsert = mockPool.calls.find((call) => call.sql.includes('insert into gm_data_001.sale'));
+    assert.ok(saleInsert, '应新增 sale 销售记录');
+    assert.ok(saleInsert.sql.includes('createDate'), '销售日期应进入 sale 的 INSERT 列清单');
+    assert.ok(saleInsert.params.includes('2022-03-05'), `销售日期应为表单值:${saleInsert.params}`);
+
+    // 联动的 buried 手写 INSERT 仍取服务端当前时间,不得被人手录入的销售日期污染,
+    const buriedInsert = mockPool.calls.find((call) => /INSERT INTO gm_data_001\.buried/i.test(call.sql));
+    assert.ok(buriedInsert, '销售形态应同步插入 buried 记录');
+    assert.ok(
+      !buriedInsert.params.includes('2022-03-05'),
+      'buried 的创建时间不应取表单销售日期',
+    );
+
+    // 20261212 改锚:新建销售即按销售日期定链首(不再“填了下葬日期才重排”),本例无下葬日期也需写起止,
+    const periodUpdate = mockPool.calls.find((call) => call.sql.includes('gm_data_001.room set startDate = ?'));
+    assert.ok(periodUpdate, '销售新建未重排管理期限');
+    assert.ok(periodUpdate.params.includes('2022-03-05'), `链首应为销售日期:${periodUpdate.params}`);
+    assert.ok(periodUpdate.params.includes('2027-03-05'), `room.endDate 应为链尾:${periodUpdate.params}`);
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
+  }
+
+  // 销售日期缺失分支(后端不依赖前端必填兼容):整单 400 且不发任何写库语句——
+  // 空锚会命中期限例程的归零分支(清空 room 起止并软删全部收款),绝不能落到事务里, 20261212 新增,
+  const emptyPool = createMockPool([]);
+  database.setPoolForTesting(emptyPool);
+  const retry = startServer(gravePlotBusinessSave, '/api/gravePlotBusiness-sale-create-empty');
+  try {
+    const response = await fetch(`${retry.base}/api/gravePlotBusiness-sale-create-empty/insert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: buildSaleInsertBody(''),
+    });
+    assert.strictEqual(response.status, 400);
+    const body = await response.json();
+    assert.ok(String(body.error || body.message).includes('createDate'), `应回指销售日期字段:${body.error}`);
+    assert.ok(
+      !emptyPool.calls.some((call) => /insert into|update .* set/i.test(call.sql)),
+      `销售日期缺失时不应发出写库语句:${emptyPool.calls.map((call) => call.sql).join(' | ')}`,
+    );
+  } finally {
+    retry.server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 修改销售的同一口径:销售日期必填、写回 sale.createDate(显式 allow 放行保留列);
+// 缺失一律 400，不再保留“未填则不入 SET、保留库中原值”的旧兼容,
+test('gravePlotBusiness/save update(sale): 销售日期必填且写回 sale.createDate', async () => {
+  const gravePlotBusinessSave = require('../gravePlotBusiness/save');
+
+  const filledPool = createMockPool({
+    routes: [
+      ['FROM gm_data_001.sale', [{ oldPayer: '', idRoom: 1000001 }]],
+      ['select region from', [{ region: '福东' }]],
+      ['select idRoom from', []],
+    ],
+  });
+  database.setPoolForTesting(filledPool);
+  const filled = startServer(gravePlotBusinessSave, '/api/gravePlotBusiness-sale-edit-filled');
+  try {
+    const response = await fetch(`${filled.base}/api/gravePlotBusiness-sale-edit-filled/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'sale', idBusiness: '3000001', idRoom: '1000001', realPrice: 8800, payer: '张三', createDate: '2021-05-06' }),
+    });
+    assert.strictEqual(response.status, 200);
+    const saleUpdate = filledPool.calls.find((call) => call.sql.includes('update gm_data_001.sale set'));
+    assert.ok(saleUpdate, '应更新 sale 销售记录');
+    assert.ok(/\bcreateDate\s*=\s*\?/.test(saleUpdate.sql), `销售日期应写回 SET:${saleUpdate.sql}`);
+    assert.ok(saleUpdate.params.includes('2021-05-06'), '销售日期应为表单值');
+    assert.ok(saleUpdate.sql.includes('modifyDate'), 'modifyDate 仍由服务端写入');
+    // 20261212 调整:修改销售不再参与期限重排,room 起止与该墓位收款起止一律保持库中现值,
+    assert.ok(
+      !filledPool.calls.some((call) => /room set startDate/.test(call.sql)),
+      '修改销售不应重写 room 起止',
+    );
+  } finally {
+    filled.server.close();
+    database.resetPoolForTesting();
+  }
+
+  const blankPool = createMockPool([]);
+  database.setPoolForTesting(blankPool);
+  const blank = startServer(gravePlotBusinessSave, '/api/gravePlotBusiness-sale-edit-blank');
+  try {
+    const response = await fetch(`${blank.base}/api/gravePlotBusiness-sale-edit-blank/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'sale', idBusiness: '3000001', realPrice: 8800, payer: '张三', createDate: '' }),
+    });
+    assert.strictEqual(response.status, 400);
+    assert.ok(!blankPool.calls.some((call) => call.sql.includes('update gm_data_001.sale set')), '销售日期缺失时不应写库');
+  } finally {
+    blank.server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 20261212 口径再收紧:下葬增/删/改完全退出费用链——既不定链首,也不重写 room 起止与 adminfee 顺延,
+// 只维护墓位下葬态与 deceased/contacts 聚合;下面同时覆盖有活动销售与无活动销售两种墓位,
+test('gravePlotBusiness/save insert(buried): 下葬新增不重写 room 起止也不重排 adminfee', async () => {
+  const bodyOf = (burialDate) => JSON.stringify({
+    type: 'buried',
+    idRoom: '1000001',
+    deceased: '王五',
+    burialDate,
+    deathDate: '',
+    contacts: '',
+    contactsphone: '',
+    contactsIDCard: '',
+  });
+
+  const runBranch = async (label, routes) => {
+    const pool = createMockPool({ routes });
+    database.setPoolForTesting(pool);
+    const mounted = startServer(require('../gravePlotBusiness/save'), `/api/gravePlotBusiness-buried-${label}`);
+    try {
+      const response = await fetch(`${mounted.base}/api/gravePlotBusiness-buried-${label}/insert`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyOf('2026-01-05'),
+      });
+      assert.strictEqual(response.status, 200);
+      assert.ok(
+        pool.calls.some((call) => call.sql.includes('insert into gm_data_001.buried')),
+        `${label}: 应插入下葬记录`,
+      );
+      assert.ok(
+        pool.calls.some(
+          (call) => call.sql.includes('gm_data_001.room set') && call.params.includes('statusType.intoStatusEnum.buried'),
+        ),
+        `${label}: 应置墓位已下葬`,
+      );
+      assert.ok(
+        !pool.calls.some((call) => call.sql.includes('gm_data_001.adminfee')),
+        `${label}: 下葬新增不应读写收款链`,
+      );
+      assert.ok(
+        !pool.calls.some((call) => /room set startDate/.test(call.sql)),
+        `${label}: 下葬新增不应重写 room.startDate`,
+      );
+      assert.ok(
+        !pool.calls.some((call) => /room set endDate/.test(call.sql)),
+        `${label}: 下葬新增不应重写 room.endDate`,
+      );
+    } finally {
+      mounted.server.close();
+      database.resetPoolForTesting();
+    }
+  };
+
+  // ① 有活动销售:旧口径会取 sale.createDate 作链首并重排收款,现在整段不再发生,
+  await runBranch('sold', [
+    ['select createDate from gm_data_001.sale', [{ createDate: '2015-04-01 10:20:30' }]],
+    ['from gm_data_001.adminfee', [{ idAdminfee: 7, termYears: 5, startDate: '2015-04-01', endDate: '2020-04-01' }]],
+  ]);
+  // ② 无活动销售(未售墓位上的历史下葬):旧口径回落 min(burialDate),现在同样不解析链首,
+  await runBranch('unsold', [
+    ['select createDate from gm_data_001.sale', []],
+    ['select min(burialDate)', [{ minBurial: '2016-06-07' }]],
+    ['from gm_data_001.adminfee', []],
+  ]);
+});
+
+// 下葬修改同样退出费用链:只改下葬记录本身与墓位下葬态/deceased 聚合,既不解析链首也不读写 adminfee,
+// 与上面下葬新增/下面下葬删除共同组成“下葬增删改不碰链”的完整断言面 20261212 口径,
+test('gravePlotBusiness/save update(buried): 下葬修改不重写 room 起止也不重排 adminfee', async () => {
+  const mockPool = createMockPool({
+    routes: [
+      // 本条下葬记录的旧联系人快照(返回空即走“无旧联系人需清理”分支),
+      ['select contacts, contactsphone from', []],
+      ['from gm_data_001.adminfee', [{ idAdminfee: 7, termYears: 5, startDate: '2015-04-01', endDate: '2020-04-01' }]],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const { server, base } = startServer(require('../gravePlotBusiness/save'), '/api/gravePlotBusiness-buried-edit');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-buried-edit/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'buried',
+        idBusiness: '3000001',
+        idRoom: '1000001',
+        deceased: '王五',
+        burialDate: '2026-02-08',
+        deathDate: '2026-02-06',
+        contacts: '张三',
+        contactsphone: '13800138000',
+        contactsIDCard: '',
+      }),
+    });
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual((await response.json()).code, 0);
+
+    const sqls = mockPool.calls.map((call) => call.sql);
+    assert.ok(sqls.some((sql) => sql.includes('update gm_data_001.buried set')), '应更新下葬记录');
+    assert.ok(
+      mockPool.calls.some((call) => call.sql.includes('gm_data_001.room set') && call.params.includes('statusType.intoStatusEnum.buried')),
+      '应置墓位已下葬',
+    );
+    assert.ok(sqls.some((sql) => sql.includes('GROUP_CONCAT(b.deceased')), '应同步 room.deceased 聚合');
+    assert.ok(!sqls.some((sql) => sql.includes('gm_data_001.adminfee')), '下葬修改不应读写收款链');
+    assert.ok(!sqls.some((sql) => sql.includes('select min(burialDate)')), '下葬修改不应解析链首最早下葬日');
+    assert.ok(!sqls.some((sql) => sql.includes('select startDate from gm_data_001.room')), '下葬修改不应解析链首');
+    assert.ok(!sqls.some((sql) => /room set startDate/.test(sql)), '下葬修改不应重写 room.startDate');
+    assert.ok(!sqls.some((sql) => /room set endDate/.test(sql)), '下葬修改不应重写 room.endDate');
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 删除下葬同样退出费用链(20261212 口径再收紧):只软删下葬记录并按剩余量回置墓位下葬态,
+// 既不重写 room 起止也不重排该墓位 adminfee 顺延,
+test('gravePlotBusiness/delete(type=buried): 下葬删除不重写 room 起止也不重排 adminfee', async () => {
+  const runDeleteBranch = async (label, cnt) => {
+    const pool = createMockPool({
+      routes: [
+        ['select contacts, contactsphone from', [{ contacts: '', contactsphone: '' }]],
+        ['select count(*) as cnt from', [{ cnt }]],
+      ],
+    });
+    database.setPoolForTesting(pool);
+    const mounted = startServer(require('../gravePlotBusiness/delete'), `/api/gravePlotBusiness-buried-del-${label}`);
+    try {
+      const response = await fetch(`${mounted.base}/api/gravePlotBusiness-buried-del-${label}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'buried', idRoom: 1000001, idBuried: 3000001 }),
+      });
+      assert.strictEqual(response.status, 200);
+      assert.ok(
+        pool.calls.some((call) => call.sql.includes('gm_data_001.buried set') && call.params.includes(1)),
+        `${label}: 应软删下葬记录`,
+      );
+      const countCall = pool.calls.find((call) => call.sql.includes('select count(*) as cnt from'));
+      assert.ok(
+        countCall && countCall.sql.includes('idBuried <> ?'),
+        `${label}: 剩余活动下葬应按“排除本行”统计`,
+      );
+      assert.ok(
+        !pool.calls.some((call) => call.sql.includes('gm_data_001.adminfee')),
+        `${label}: 下葬删除不应读写收款链`,
+      );
+      assert.ok(
+        !pool.calls.some((call) => /room set startDate/i.test(call.sql)),
+        `${label}: 下葬删除不应重写 room.startDate`,
+      );
+      assert.ok(
+        !pool.calls.some((call) => /room set endDate/i.test(call.sql)),
+        `${label}: 下葬删除不应重写 room.endDate`,
+      );
+      const statusReset = pool.calls.find(
+        (call) => call.sql.includes('gm_data_001.room set') && call.params.includes('statusType.intoStatusEnum.incomplet'),
+      );
+      assert.strictEqual(!!statusReset, cnt === 0, `${label}: 下葬态回置应与剩余活动下葬数匹配`);
+    } finally {
+      mounted.server.close();
+      database.resetPoolForTesting();
+    }
+  };
+
+  await runDeleteBranch('empty', 0);
+  await runDeleteBranch('remain', 2);
+});
+
+// 收款侧拆护栏(20261212):不再要求“墓位须已有下葬记录”;
+// 收款链首口径(20261213):优先 room.startDate,为空才回落 sale.createDate → min(burialDate) → 本次提交值;
+// 本用例覆盖“墓位尚未定锚(room.startDate 为空)”的回落链,同时验证未下葬墓位同样可收款,
+test('gravePlotBusiness/save insert(adminfee): 无 room.startDate 时收款链首回落销售日期', async () => {
+  const mockPool = createMockPool({
+    routes: [
+      // 墓位管理开始日期为空(从未走过销售新建/管理期修改定锚),
+      ['select startDate from gm_data_001.room', []],
+      ['select createDate from gm_data_001.sale', [{ createDate: '2017-02-03' }]],
+      // 本墓位无任何活动下葬记录(旧口径会在此报 400),
+      ['from gm_data_001.buried', []],
+      ['from gm_data_001.adminfee', []],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const gravePlotBusinessSave = require('../gravePlotBusiness/save');
+  const { server, base } = startServer(gravePlotBusinessSave, '/api/gravePlotBusiness-fee-noburial');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-fee-noburial/insert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'adminfee',
+        idRoom: '1000001',
+        payer: '张三',
+        termYears: 10,
+        amount: 1200,
+        startDate: '2026-01-01',
+        endDate: '2036-01-01',
+      }),
+    });
+    assert.strictEqual(response.status, 200);
+    const body = await response.json();
+    assert.strictEqual(body.code, 0);
+
+    const feeInsert = mockPool.calls.find((call) => call.sql.includes('insert into gm_data_001.adminfee'));
+    assert.ok(feeInsert, '未下葬墓位应可正常收款');
+    assert.ok(feeInsert.params.includes('2017-02-03'), `收款链首应为销售日期:${feeInsert.params}`);
+    assert.ok(feeInsert.params.includes('2027-02-03'), `十年一期应至 2027-02-03:${feeInsert.params}`);
+    assert.ok(!mockPool.calls.some((call) => call.sql.includes('gm_data_001.room set startDate = null')), '收款不应触发期限归零');
+    // 20261212 口径:收款新建只回写 room.endDate=链尾,不得重写 room.startDate(管理期人工值保护),
+    assert.ok(
+      mockPool.calls.some((call) => call.sql.includes('gm_data_001.room set endDate = ?') && call.params.includes('2027-02-03')),
+      '收款后应回写 room.endDate=链尾',
+    );
+    assert.ok(!mockPool.calls.some((call) => /room set startDate/.test(call.sql)), '收款新建不应重写 room.startDate');
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 20261213 链首口径:收款新增以 room.startDate 为锚(压过销售日期与本次表单开始日期),命中即不再读销售/下葬表,
+test('gravePlotBusiness/save insert(adminfee): 收款新增以 room.startDate 为链首', async () => {
+  const mockPool = createMockPool({
+    routes: [
+      ['select startDate from gm_data_001.room', [{ startDate: '2019-05-05' }]],
+      ['select createDate from gm_data_001.sale', [{ createDate: '2017-02-03' }]],
+      ['from gm_data_001.buried', []],
+      ['from gm_data_001.adminfee', []],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const gravePlotBusinessSave = require('../gravePlotBusiness/save');
+  const { server, base } = startServer(gravePlotBusinessSave, '/api/gravePlotBusiness-fee-roomanchor');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-fee-roomanchor/insert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'adminfee',
+        idRoom: '1000001',
+        payer: '张三',
+        termYears: 10,
+        amount: 1200,
+        startDate: '2026-01-01',
+        endDate: '2036-01-01',
+      }),
+    });
+    assert.strictEqual(response.status, 200);
+
+    const feeInsert = mockPool.calls.find((call) => call.sql.includes('insert into gm_data_001.adminfee'));
+    assert.ok(feeInsert, '应插入收款记录');
+    assert.ok(feeInsert.params.includes('2019-05-05'), `链首应为 room.startDate:${feeInsert.params}`);
+    assert.ok(feeInsert.params.includes('2029-05-05'), `十年一期应至 2029-05-05:${feeInsert.params}`);
+    assert.ok(
+      mockPool.calls.some((call) => call.sql.includes('gm_data_001.room set endDate = ?') && call.params.includes('2029-05-05')),
+      '应回写 room.endDate=链尾',
+    );
+    assert.ok(!mockPool.calls.some((call) => /room set startDate/.test(call.sql)), '收款新建不应重写 room.startDate');
+    assert.ok(!mockPool.calls.some((call) => call.sql.includes('gm_data_001.sale')), '链首命中 room.startDate 后不应再读销售记录');
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
+  }
+});
+
+// 20261213 链首口径:收款修改以 room.startDate 为锚(压过销售日期),整链顺延照做,
+// 但 room 只回写 endDate,作锚的人工开始日期本身不受影响,
+test('gravePlotBusiness/save update(adminfee): 收款修改按 room.startDate 顺延整链', async () => {
+  const mockPool = createMockPool({
+    routes: [
+      ['select idRoom from gm_data_001.adminfee', [{ idRoom: '1000001' }]],
+      // 墓位已定锚:管理开始日期明显晚于销售日期,链首应取前者,
+      ['select startDate from gm_data_001.room', [{ startDate: '2020-05-06' }]],
+      ['select createDate from gm_data_001.sale', [{ createDate: '2018-03-04' }]],
+      // 本墓位仅此一条活动收款,库中旧起止明显偏离链值,应被重排,
+      ['from gm_data_001.adminfee', [{ idAdminfee: 9, termYears: 5, startDate: '2010-01-01', endDate: '2015-01-01' }]],
+    ],
+  });
+  database.setPoolForTesting(mockPool);
+
+  const gravePlotBusinessSave = require('../gravePlotBusiness/save');
+  const { server, base } = startServer(gravePlotBusinessSave, '/api/gravePlotBusiness-fee-edit-pin');
+  try {
+    const response = await fetch(`${base}/api/gravePlotBusiness-fee-edit-pin/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'adminfee',
+        idAdminfee: 9,
+        idRoom: '1000001',
+        payer: '张三',
+        termYears: 5,
+        amount: 1000,
+        startDate: '2026-01-01',
+        endDate: '2031-01-01',
+      }),
+    });
+    assert.strictEqual(response.status, 200);
+    const body = await response.json();
+    assert.strictEqual(body.code, 0);
+
+    // 链重排以 room.startDate 起算五年(而非销售日期 2018-03-04),
+    const chainUpdate = mockPool.calls.find(
+      (call) => call.sql.includes('update gm_data_001.adminfee set') && call.params.includes('2020-05-06'),
+    );
+    assert.ok(chainUpdate, '活动收款行应按 room.startDate 重排');
+    assert.ok(chainUpdate.params.includes('2025-05-06'), `五年一期应至 2025-05-06:${chainUpdate.params}`);
+    assert.ok(
+      !mockPool.calls.some((call) => call.sql.includes('gm_data_001.adminfee set') && call.params.includes('2018-03-04')),
+      '链首不得回落销售日期',
+    );
+    // 墓位行锁之后首个解析查询即 room.startDate,命中即短路不再读销售/下葬表,
+    const anchorOrder = mockPool.calls.findIndex((call) => call.sql.includes('select startDate from gm_data_001.room'));
+    const saleOrder = mockPool.calls.findIndex((call) => call.sql.includes('from gm_data_001.sale'));
+    assert.ok(anchorOrder >= 0 && (saleOrder === -1 || saleOrder > anchorOrder), '链首解析应先读 room.startDate');
+    // room 只写 endDate=链尾,
+    const roomUpdate = mockPool.calls.find(
+      (call) => call.sql.includes('gm_data_001.room set endDate = ?') && call.params.includes('2025-05-06'),
+    );
+    assert.ok(roomUpdate, '应回写 room.endDate=链尾');
+    assert.ok(
+      !mockPool.calls.some((call) => /room set startDate/.test(call.sql)),
+      '收款修改不得重写 room.startDate',
+    );
+  } finally {
+    server.close();
+    database.resetPoolForTesting();
   }
 });
