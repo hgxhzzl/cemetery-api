@@ -32,6 +32,20 @@ MYSQL_DATABASE=gm_data_000
 
 安全约束（20260917 凭据收口）：`JWT_SECRET`、`MYSQL_HOST`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_DATABASE` **必须全部通过环境变量提供**，后端不再内置任何默认凭据，缺失任一直接拒绝启动（不再区分开发/生产环境，避免误连远端真实数据库）。本地开发请复制 `.env.example` 为 `.env` 后填写真实值。
 
+短信提醒相关变量（20261213 新增，完整说明见 [.env.example](.env.example) 末尾注释块）：
+
+| 变量 | 作用 | 缺省行为 |
+|------|------|------|
+| `SMS_CONFIG_SECRET` | 加解密 `sms_config.accessKeySecret` 的 AES-256-GCM 主密钥（32 字节 hex，每机不同、不进 git、**必须进备份清单**） | 缺失时通道配置页提示“密钥解密失败，请重填 AK”，启动体检记一条告警 |
+| `SMS_DRY_RUN` | 演练模式：true 时走完整抢台账/回写/回执模拟但不真发 | 缺省 false；误开会被当成“发了但客户没收到”，验收后务必改回 false |
+| `SMS_BATCH_SIZE` / `SMS_TIMEOUT_MS` | 单批提交条数上限 / 单次通道超时（超时记 `uncertain`，不重发） | 200 / 10000 |
+| `SMS_PROVIDER` / `SMS_ENDPOINT` / `SMS_REGION_ID` / `SMS_API_VERSION` | 通道接入点（阿里云短信 OpenAPI） | 一般不用改 |
+| `SMS_PUBLIC_BASE_URL` | 回执地址对外基址，为空时按 `X-Forwarded-Proto/Host` 推导 | 反代后面必须配好这两个头，否则给园方的是内网 http 地址 |
+| `SMS_REPORT_IP_WHITELIST` | 回执来源 IP 白名单（逗号分隔） | 留空=只靠每租户 `reportToken` 拦 |
+| `SMS_REPORT_DAILY_CRON` / `SMS_REPORT_TIMEOUT_HOURS` | 回执补偿轮询时刻（`HH:MM`）/ 超时置 `unknown` 的小时数 | `03:20` / 48；CRON 置空即关闭补拉 |
+
+注意环境变量与库内配置的分界线：**AK / 签名 / 模板 / 日发上限 / 单价 / 发送时段 / 回执 Token 都已存入 `gm_data_000.sms_config`**，由各园在「短信提醒设置」页自行维护；`.env` 里的同名项只是表为空时的**首次初始化种子**。只有“一台服务器一套”的整机项（密钥、演练开关、接入点、回执基址与白名单、补拉时刻）留在 env。
+
 ## MySQL 初始化
 
 项目使用 [gm_data_000.sql](gm_data_000.sql) 作为初始化脚本。脚本现在会显式执行 `CREATE DATABASE IF NOT EXISTS gm_data_000` 和 `USE gm_data_000`，因此可直接导入。
@@ -46,9 +60,51 @@ npm run db:init:mysql
 
 ## 数据库迁移
 
-历史迁移脚本（登录态表 login_session、字段/权限/菜单修补等）均已在线上执行完毕并合入 [gm_data_000.sql](gm_data_000.sql)，scripts/ 下不再保留一次性迁移脚本。**新部署只需导入 [gm_data_000.sql](gm_data_000.sql) 即可获得完整最新结构**，无需执行额外迁移。20261130 补清：下列小节涉及的一次性脚本（add-power-config、rename-* 系列、offline-reserve-menu、remove-* 系列、migrate-power-config、drop-power-action-columns）已于线上执行完毕后删除，小节保留等价 SQL 与行为说明备查；历史小节中出现的 `npm run db:*` 命令仅作当时操作步骤记录，现已不可执行。
+历史迁移脚本（登录态表 login_session、字段/权限/菜单修补等）均已在线上执行完毕并合入 [gm_data_000.sql](gm_data_000.sql)，scripts/ 下不再保留一次性迁移脚本。**新部署只需导入 [gm_data_000.sql](gm_data_000.sql) 即可获得完整最新结构**，无需执行额外迁移。20261130 补清：下列小节涉及的一次性脚本（add-power-config、rename-* 系列、offline-reserve-menu、remove-* 系列、migrate-power-config、drop-power-action-columns）已于线上执行完毕后删除，小节保留等价 SQL 与行为说明备查；历史小节中出现的 `npm run db:*` 命令仅作当时操作步骤记录，现已不可执行。20261214 再补清：下两节涉及的 `add-fee-notice-table` / `add-sms-config-table` / `add-fee-notice-menu` / `rename-period-change-dates` 四个脚本也已于线上执行并逐库核验完毕后删除，`package.json` 里对应的 `db:fee-notice-*` / `db:sms-config-table` / `db:rename-period-change*` 命令位一并回收。
 
 后续如引入新的模板库结构变更，再按需新增幂等迁移脚本。（20261204 的菜单迁移曾为此临时新增 `scripts/move-management-period-menu.js`，已于本地与线上执行完毕后按上述约定删除。）
+
+### 20261213：欠费短信提醒 + 短信提醒设置（存量库需执行一次）
+
+新增两个菜单，均挂在「查询统计」（105100）末尾：**105108 欠费短信提醒**（`menu.name = 'feeNotice'`，功能模板 `{"feeNotice":["send"]}`）、**105109 短信提醒设置**（`menu.name = 'smsConfig'`，功能模板 `{"smsConfig":["setting"]}`）。前者的 `account_power` 只勾 `useMenu`（只读列表页），**发送动作由功能级 `send` 单独授予催缴岗**——能看名单的人不必能群发；后者与 `receiptConfig` / `cardColor` 同一口径（存量授权位全 0），保存动作由功能级 `setting` 承担，能看 AK 的人不必能群发。
+
+三张新表（DDL 的唯一事实来源分别是 [lib/feeNotice.js](lib/feeNotice.js) 的 `buildCreateTableSql` 与 [lib/smsConfig.js](lib/smsConfig.js) 的 `CREATE_TABLE_SQL`，后端启动期用同一份 DDL 幂等建表，失败仅告警不阻断启动）：
+
+- `fee_notice` 是**租户库业务表**（每条催缴记录属于某个园），但**模板库 `gm_data_000` 也必须建一份**：新开租户走 `account/save.js` 的 `CREATE TABLE ... LIKE`，模板库没有这张表，将来的新园就没有催缴台帐表。
+- `sms_config` 是**平台库单行表**（`idConfig = 1`），一家客户一台独立服务器时 AK/签名/模板/限额就是这一个园的配置；同机多租户将来再加 `dataBase` 列按库取。
+
+上面三个幂等脚本（建表两个 + 菜单授权一个）已于线上执行完毕并按本节开头的约定删除，等价口径改为两条随时可复核的事实来源：
+
+- **建表**：`fee_notice` / `sms_config` 的 DDL 唯一来源是 [lib/feeNotice.js](lib/feeNotice.js) 与 [lib/smsConfig.js](lib/smsConfig.js)，后端启动期会对主库幂等建表并补 `sms_config` 默认行（漏建不会导致 500）；租户库的 `fee_notice` 由新开租户走 `CREATE TABLE ... LIKE gm_data_000.fee_notice` 带入，存量库若缺表按上述 DDL 手工执行一次即可。
+- **菜单与授权**：`menu` / `account_power` / `operator_power` 三表的新行以 [gm_data_000.sql](gm_data_000.sql) 的种子为唯一来源（105108/105109 各一行菜单 + 两行 `account_power` + 两行 `operator_power`）；存量库缺行时按种子 INSERT 手工补齐，注意 `operator_power.idOperator` 要换成该库真实存在的管理员编号（种子写的是 1000，线上存量库未必有这个编号）。
+
+**当时的发布顺序**（供后续同类变更参照）：先补菜单与授权行（否则前端菜单树里没有这两个入口）→ 再发后端（启动时加载 `menu.powerConfig` 功能模板，菜单行缺失会报“未纳入功能级管控”）→ 最后发前端。
+
+上线后还需人工配置一遍（不在迁移脚本范围内）：
+
+1. `.env` 配好 `SMS_CONFIG_SECRET`（64 位 hex，见上文「环境变量」）；多实例/主备必须用同一个值，否则 A 实例加密、B 实例解密失败。
+2. 先 `SMS_DRY_RUN=true` 起服务，到「短信提醒设置」页用“测试发送”验通链路（演练不真发，但走完抢台账/回写/回执模拟）。
+3. 在该页填 AK / 签名 / 短名 / 两条模板编号（变量顺序错位是服务商拒绝里最常见的一类，页面上有提示）后保存，状态条应转为“通道就绪”；缺项时状态条会直接把缺的字段列出来。
+4. 把页面上的**回执地址**粘贴到阿里云控制台的 HTTP 回执设置里（`/api/sms-report/:dataBase`，凭每租户 `reportToken` 鉴权，`AUTH_EXEMPT_PATHS` 已放行）；反代后面确认 `X-Forwarded-Proto/Host` 或直接配 `SMS_PUBLIC_BASE_URL`。
+5. 给催缴岗在「操作人员 → 权限」里按功能动作勾上 `feeNotice.send`（发送）与 `smsConfig.setting`（配置），验收通过后把 `SMS_DRY_RUN` 改回 false。
+
+### 20261212：管理期修改改为按开始日期顺延收款链（存量库需执行一次）
+
+「管理期限修改」更名为「管理期修改」，登记维度由结束日期改为**开始日期**：`period_change` 的两列 `oldEndDate`/`newEndDate` 改名为 `oldStartDate`/`newStartDate`，提交时不再直写 `room.endDate`，而是以新开始日期为链首走整链顺延例程（`public.applyFeePeriodRecascadeTx`）：该墓位活动 `adminfee` 按 `createDate` 升序逐条重排起止，并回写 `room.startDate=新开始日期`、`room.endDate=顺延后的链尾`；无活动收款记录时 `startDate/endDate` 同置为新开始日期。
+
+`period_change` 不在 `account/save.js` 的 `globalTables` 名单内，而是按 `CREATE TABLE ... LIKE gm_data_000.period_change` 复制的**业务表**——**每个已上线的租户库都有一份，必须逐库改名**；只改模板库 `gm_data_000` 仅对今后新开的租户生效，存量租户上的该接口会直接报 Unknown column。幂等脚本先查 `information_schema.COLUMNS`，旧列在且新列不在才 `CHANGE`，重复运行安全；也可对每个库手工执行等价 SQL（把库名逐个换成 `gm_data_001`、`gm_data_002` …）：
+
+```sql
+ALTER TABLE `gm_data_000`.`period_change` CHANGE COLUMN `oldEndDate` `oldStartDate` datetime DEFAULT NULL COMMENT '原开始日期';
+ALTER TABLE `gm_data_000`.`period_change` CHANGE COLUMN `newEndDate` `newStartDate` datetime DEFAULT NULL COMMENT '新开始日期';
+```
+
+两点必须知悉：
+
+1. **历史行的值语义漂移**：改名前这两列存的是当时的结束日期，脚本刻意不回填也不清空（`period_change` 仅作归档留痕，系统内无任何读取/统计入口），执行时会打印非空行数供人工判断。
+2. **人工开始日期不再被后续重排覆盖**：本页与「墓位销售新建」是全站仅有的两个“定锚入口”（`keepRoomStartDate: false`）；收款的增删改只写 `room.endDate`，销售修改与下葬增删改根本不进链例程——因此本页录入的 `startDate` 不会被之后的业务保存拉回 `sale.createDate`（旧版“人工值仅生效一次”的局限已于同日消除，见下文「管理期限链首锚点口径」）。
+
+发布顺序：**先把全部库（模板库 + 每个租户库）的列改名执行完，再发后端**（顺序颠倒会让旧库上的 `/api/managementPeriod-save/update` 直接报 Unknown column）。列表页的筛选与「结束日期」列不变，仍按 `room.endDate`；后端 `/api/managementPeriod/list` 额外返回 `r.startDate` 供修改弹窗代入「原开始日期」。一次性脚本 `scripts/rename-period-change-dates.js` 已于线上全部库执行完毕（20261214 逐库核验：模板库与两个租户库均只剩 `oldStartDate`/`newStartDate`，无旧列残留）并按约定删除；后续新开租户直接继承 [gm_data_000.sql](gm_data_000.sql) 的新列结构，无需再执行。
 
 ### 20261204：管理期限维护菜单迁到查询统计（存量库需执行一次）
 
@@ -217,6 +273,7 @@ pm2 status                # 进程状态
 |------|------|------|------|------|
 | 租户库名单刷新 | 每 5 分钟 | 新建租户无需重启即可登录 | 无开关 | [tenant.js](tenant.js) |
 | 预定到期自动清理 | 每日 `RESERVE_EXPIRE_DAILY_AT`（默认 00:10），启动后延迟 60s 补跑一轮 | 逐个租户库把过期的活动预定按「取消预定」同口径落库：软删 `reserve` 行（`operator` 记 `RESERVE_EXPIRE_OPERATOR`）+ `room.reserveStatus` 回置未预定 + 清空 `room.reservationExpireDate` 副本；销售状态一律不动；**管理员登记的预定不删，改为限期顺延到当天明天** | `RESERVE_EXPIRE_ENABLED=false` 整体关闭 | [lib/reserveExpire.js](lib/reserveExpire.js) |
+| 短信回执补拉（20261213 新增） | 每日 `SMS_REPORT_DAILY_CRON`（默认 03:20），启动后延迟补跑一轮 | 逐个租户库回查 `fee_notice` 里“已提交未拿到回执”的记录补齐最终态，并把超过 `SMS_REPORT_TIMEOUT_HOURS` 仍为 pending 的置 `unknown`（页面显示“结果未知”）；推送被防火墙拦时全靠它 | `SMS_REPORT_DAILY_CRON` 置空整体关闭 | [lib/smsReportPull.js](lib/smsReportPull.js) |
 
 预定清理的四个要点：
 
@@ -349,6 +406,45 @@ npm run test:syntax # 全量 JS 语法检查
 - `password: 1234`
 
 登录成功后，后续接口通过 `Authorization` 请求头传递返回的 Bearer token。
+
+## 管理期限链首锚点口径（20261212 改锚成文）
+
+某墓位活动 `adminfee` 的起止与 `room.endDate`，由 [lib/feePeriod.js](lib/feePeriod.js) 的同一套例程（`buildFeePeriodStatements` / `applyFeePeriodRecascadeTx` / `findFeePeriodAnchorWith`）在销售新建、收款增删改、管理期修改三类入口统一维护（销售修改与下葬增删改完全不碰链，见下）。链首（`anchorDay`）自 20261213 起按下列顺序解析（`findFeePeriodAnchorWith` 只被三个收款入口调用；销售新建与管理期修改不进该解析，直接以本次提交的新开始日期作为链首）：
+
+1. **墓位管理开始日期 `room.startDate`**（即「管理期修改」页与「销售新建」写入的值，收款明细从该日起顺）；
+2. 墓位尚未定锚（`room.startDate` 为空）时才回落**销售日期 `sale.createDate`**（该墓位活动销售记录的最早一条）；
+3. 再无则回落**最早活动下葬日 `min(buried.burialDate)`**（未售墓位上的历史下葬数据）；
+4. 再无则回落调用方兜底值（收款新建/修改=本次表单开始日期，收款删除=剩余收款最早开始日期）；均无时链首为空，走归零分支（软删该墓位全部活动收款并置空 `room.endDate`，Rule2）。
+
+有链首时：无活动收款则 `endDate = 链首`；有活动收款则按 `createDate` 升序整链顺延（`startDate` 逐条接前一条的 `endDate`），并回写 `room.endDate = 链尾`。
+
+### `room.startDate` 的写入权限（keepRoomStartDate，20261212）
+
+`buildFeePeriodStatements` 新增 `options.keepRoomStartDate`（`applyFeePeriodRecascadeTx` 透传）：为 `true` 时例程只写 `room.endDate` 与 `adminfee` 起止，**完全不碰 `room.startDate`**。全站只有两个“定锚入口”传 `false`（即允许写 `room.startDate`）：
+
+| 入口 | `room.startDate` | `room.endDate` | `adminfee` 起止 |
+| --- | --- | --- | --- |
+| 墓位销售新建 | 写=销售日期 | 写 | 重排 |
+| 管理期修改 | 写=人工新开始日期 | 写 | 以人工值为锚重排 |
+| 墓位销售修改 | 不写 | 不写 | 不重排（根本不进链例程） |
+| 收款新增/修改/删除 | 不写 | 写=链尾 | 以 `room.startDate` 为锚重排（20261213） |
+| 下葬新增/修改/删除 | 不写 | 不写 | 不重排（根本不进链例程） |
+| 取消销售（`cancelSale`） | 不写 | 不写 | 不碰链 |
+
+该口径由 `sqlHygiene: 费用链重排调用点必须显式声明 keepRoomStartDate` 静态守卫兜住：任何新增的链写入调用点漏传该标记即测试失败；业务模块内联写 `room set startDate` 也只允许“仅补空不覆盖”的 `coalesce(startDate, ?)` 写法。
+
+本次改锚带来的口径变化：
+
+- **下葬变动完全退出费用链**（20261212 同日再收紧）：下葬的新增/修改/删除不再调用链例程，既不重写 `room.startDate/endDate`，也不重排该墓位的 `adminfee` 起止，仅作事实登记（仍驱动 `room.intoStatus` 已下葬/未完成与 `room.deceased` 聚合）；随之删除了只为其服务的 `runFeeChainTx` 例程。期限调升/调降请走「管理期修改」页。
+- **下葬日期不再驱动起止**。销售**新建**提交即按本次销售日期定链首并重排整链（含 `room.startDate`），不再是“填了下葬日期才重排”的条件分支；销售日期必填，后端缺失/非法一律 400（新建时空锚会命中归零分支，能静默作废收款，绝不能放行）。
+- **销售修改不进链例程（优先级高于上面一条）**：[gravePlotBusiness/save.js](gravePlotBusiness/save.js) 的销售修改分支只写 `sale.createDate` 与墓位下葬态（`intoStatus`），`room.startDate/endDate` 与该墓位 `adminfee` 起止一律保持库中现值。
+- **人工开始日期不再被冲掉**：收款增删改均传 `keepRoomStartDate: true`（只动链尾），“管理期修改”页录入的 `room.startDate` 不会被后续业务保存拉回 `sale.createDate`（旧版“人工值仅生效一次”的已知局限已消除）。
+- **收款链首改为 `room.startDate`（20261213 再调整）**：上一版收款重排以 `sale.createDate` 为链首，导致“墓位管理期已人工改过、但收款明细仍按开单日顺”的长期错位；现在三个收款入口均先读 `room.startDate`，命中即短路（不再读销售/下葬表），首条 `adminfee.startDate` 与墓位管理开始日期保持同源；仅当墓位尚未定锚时才依次回落销售日期 → 最早下葬日 → 本次提交值。
+- **代价（已知并接受，属存量数据形态）**：对 `room.startDate` 为空的墓位（未定锚即先收款），链首仍回落销售/下葬日期，`room.startDate` 与首条 `adminfee.startDate` 可能不一致；一旦走过销售新建或管理期修改，两者即重新同源。墓位列表/详情的到期与催缴统计取 `room.endDate`（始终为链尾，仍可信）。
+- **未定锚墓位的补建路径（20261213 成文）**：不提供批量回填脚本，由操作员在「管理期修改」页逐条补录。为配合该动作，`GET /api/managementPeriod/list` 新增 `emptyStartDate=1|true` 开关：命中时只列**已销售且** `room.startDate IS NULL` 的墓位（已销售沿用 `roomQuery`/`dashboard` 同一口径直读 `r.saleStatus = 'statusType.saleStatusEnum.sold'`，未开单与已取消销售的墓位本来就没有管理期，不入清单），并接管结束日期维度（既撤掉 `r.endDate IS NOT NULL`、也不套用所选 `endDate`，否则完全未定锚、`endDate` 也为空的墓位永远进不了列表）；区域/园区过滤与区域越权收窄照常生效。前端筛选行相应加了「开始日期为空」复选框，勾选时置灰日期控件。**补建值建议填该墓位首条活动 `adminfee.startDate`**：此时整链顺延结果与库中现值逐项相等（幂等），不会改动已缴记录的起止与到期日；填其他值即是一次真正的期限平移。
+- **两道成对护栏自 20261212 拆除**（辅助函数 `hasActiveBurial` / `hasActiveFee` 一并删除）：“未下葬不可收管理费”、“有收款不可取消下葬日期”的成立理由都是“管理费锚定首次下葬”，改锚后不再成立。
+- **存量数据会在下一次写入时收敛**：已定锚墓位（`room.startDate` 有值）的下一次收款只按现值顺延，到期日不再因销售日期提前；尚未定锚的墓位，老数据的 `sale.createDate`（真实开单日）普遍早于 `min(burialDate)`，发生收款增删改时 `adminfee` 整链会顺延到以销售日期为起点、**到期日随之提前**（`room.endDate` 同步为链尾），而 `room.startDate` 保持原值不再前移。催缴/到期统计会变化，这是改锚的预期后果，不提供数据回填脚本。
+- 统计口径不受影响：销售日期统计（`saleQuery`）与票据编号 `yyyymm` 前缀仍取 `sale.createDate`；自 20261213 起它不再是收款链首的首选来源（链首取 `room.startDate`），仅墓位未定锚时才参与。
 
 ## 当前代码约定
 
