@@ -208,9 +208,10 @@ test('sqlHygiene: 墓位同步语句模板必须自带库名/ID 断言', () => {
 // 一次性改写风险远大于收益(每处都要核对状态码与文案),因此先钉住现状不允许增长:只减不增,
 // 基线由 115 降到 100 是三轮下线销售/下葬/联系人登记页(6 个模块)自然带走的 15 处,并非手工改写,
 // 20261023 权限模板入库改造复测存量降至 98,随基线同步下调(仍只减不增);
-// 20261023 下线预定登记页(删除 reserve/save.js、reserve/delete.js)再自然带走 3 处,基线同步降至 95,
+// 20261023 下线预定登记页(删除 reserve/save.js、reserve/delete.js)再自然带走 3 处,基线降至 95;
+// 20261212 销售日期必填校验改走 respondError(两处新增 400 不增手写体),基线降至 94,
 // 存量清零后把下面的断言改为 strictEqual(0) 即可升级为硬约束, 20261021 新增,
-const ENVELOPE_BASELINE = 95;
+const ENVELOPE_BASELINE = 94;
 
 test('sqlHygiene: 手写 { error } 响应体不得多于信封基线(lib/ 必须为零)', () => {
   const hits = [];
@@ -250,4 +251,34 @@ test('sqlHygiene: 拼串语句不得出现连写的两个加号', () => {
   });
 
   assert.deepStrictEqual(offenders, [], `存在拼串断链(连写两个加号)的语句:\n- ${offenders.join('\n- ')}`);
+});
+
+// 管理期限链首(room.startDate)的人工值保护口径(20261212)成文为静态守卫:
+// 1) 任何重排例程调用点必须就近显式写出 keepRoomStartDate——false 只允许出现在两个“定锚入口”
+//    (销售新建、管理期修改),其余一律 true;新增入口漏传即失败,防止默默恢复“谁写都覆盖人工值”的老行为;
+// 2) 业务模块不得内联写 room.startDate,唯一例外是“仅补空不覆盖”的 coalesce(startDate, ?) 写法;
+// (lib/ 在 collectSourceFiles 默认跳过名单内,例程自身的写法不在约束范围;
+//  下葬增删改已于 20261212 退出费用链,由 integration.test.js 的否定断言看住),
+test('sqlHygiene: 费用链重排调用点必须显式声明 keepRoomStartDate', () => {
+  const offenders = [];
+  collectSourceFiles(ROOT, [], ['tests']).forEach((file) => {
+    const relative = path.relative(ROOT, file);
+    const text = stripComments(fs.readFileSync(file, 'utf8'));
+
+    [...text.matchAll(/\b(?:applyFeePeriodRecascadeTx|buildFeePeriodStatements)\s*\(/g)].forEach((match) => {
+      // 取调用点后一段窗口而非解析完整实参:本例程参数里带对象与箭头函数,括号配对在正则下不划算,
+      if (!text.slice(match.index, match.index + 800).includes('keepRoomStartDate')) {
+        offenders.push(`${relative}: ${match[0].trim()} 调用点未显式声明 keepRoomStartDate`);
+      }
+    });
+
+    [...text.matchAll(/room\s+set\s+startDate/gi)].forEach((match) => {
+      const tail = text.slice(match.index, match.index + 80);
+      if (!/set\s+startDate\s*=\s*coalesce\(\s*startDate\s*,/i.test(tail)) {
+        offenders.push(`${relative}: 内联重写 room.startDate(${tail.replace(/\s+/g, ' ').slice(0, 60)})`);
+      }
+    });
+  });
+
+  assert.deepStrictEqual(offenders, [], `存在未声明链首写入权限的费用链调用:\n- ${offenders.join('\n- ')}`);
 });

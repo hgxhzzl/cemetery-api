@@ -6,7 +6,7 @@ module.exports = router;
 
 // 删除墓位业务:业务形态仅软删本业务表记录,不回置墓位销售状态(与墓位销售完全独立) 20260923 新增,
 // 预定形态(type=reserve):软删该墓位活动预定记录并回置未预定、清空限期副本(旧独立预定页下线后由本页承接) 20261023 调整,
-// 下葬形态(type=buried):软删选中的下葬记录(按 idBuried),联动逻辑完整复制下葬页但代码独立 20260923 新增,
+// 下葬形态(type=buried):软删选中的下葬记录(按 idBuried),仅回置墓位下葬态,不再重排管理期限 20260923 新增, 20261212 收缩,
 // 管理费形态(type=adminfee):软删选中的收款记录(按 idAdminfee),删后整链重排起止日期(旧独立收款页下线后由本页承接) 20261203 迁移,
 router.post('/', async (req, res) => {
   const idRoom = public.parseNumericParam(public.readParam(req, 'idRoom'));
@@ -102,8 +102,10 @@ async function deleteAdminfeeRecord(req, res, idRoom) {
 
   // 删后顺延全部收进同一事务:先锁墓位行,再在事务内读剩余活动收款行——软删语句已在本事务内先执行,
   // 读到的行天然排除本次删除项 20261021 审查修复中C,
-  // 无剩余记录→回到“无收款”态(有活动下葬则 startDate=endDate=min(burialDate),无下葬则两者置空);
-  // 有剩余记录→以链首为基准整链重排,room.endDate 取链尾 20261018 口径不变,
+  // 无剩余记录→回到“无收款”态(链首按统一定义取 20261213 调整:优先 room.startDate,无则 sale.createDate → min(burialDate) →
+  // 剩余记录最早开始日期,均无则置空);
+  // 有剩余记录→以链首为基准整链重排,只回写 room.endDate=链尾(keepRoomStartDate:20261212 口径——链首与 room.startDate
+  // 只由销售新建/管理期修改设定,删一笔收款不得冲掉人工开始日期) 20261018 口径不变, 20261212 改锚,
   sqlList.push(async (conn) => {
     await public.lockFeeChainRoot(conn, dataBase, idRoom);
     const remaining = await public.listActiveFeeRowsWith(conn, dataBase, idRoom);
@@ -113,14 +115,14 @@ async function deleteAdminfeeRecord(req, res, idRoom) {
       .sort()[0];
     const anchorDay = await public.findFeePeriodAnchorWith(conn, dataBase, idRoom, earliestStart);
     if (!anchorDay && remaining.length > 0) {
-      // 无法确定链首(剩余记录均无开始日期且无活动下葬、room.startDate 也为空):退回旧口径,结束日期取剩余记录最大结束日期 20261018 补充,
+      // 无法确定链首(无活动销售、剩余记录均无开始日期且无活动下葬、room.startDate 也为空):退回旧口径,结束日期取剩余记录最大结束日期 20261018 补充,
       await public.execWith(conn, [{
         sql: `update ${dataBase}.room set endDate = coalesce((select max(endDate) from ${dataBase}.adminfee where idRoom = ? and isDeleted = 0), startDate) where idRoom = ?`,
         params: [idRoom, idRoom],
       }]);
       return;
     }
-    await public.applyFeePeriodRecascadeTx(conn, dataBase, idRoom, req.data.userName, anchorDay, remaining);
+    await public.applyFeePeriodRecascadeTx(conn, dataBase, idRoom, req.data.userName, anchorDay, remaining, { keepRoomStartDate: true });
   });
 
   return public.Transaction(sqlList, res);
@@ -153,8 +155,8 @@ function deleteReserveRecord(req, res, idRoom) {
   return public.Transaction([sqlReserve, sqlRoom, sqlReservationSync], res);
 }
 
-// 删除下葬记录:软删选中记录(按 idBuried);若该墓位已无其他活动下葬记录,
-// 则把墓位下葬状态回置为未下葬并清空管理费起止日期,事务保证多表一致 20260923 新增,
+// 删除下葬记录:软删选中记录(按 idBuried);若该墓位已无其他活动下葬记录,则把墓位下葬状态回置为未下葬,
+// 事务保证多表一致 20260923 新增;20261212 口径再收紧后不再触碰管理费起止(见下方事务项),
 async function deleteBuriedRecord(req, res, idRoom) {
   const idBuried = public.parseNumericParam(public.readParam(req, 'idBuried'));
   if (idBuried === null) {
@@ -172,7 +174,7 @@ async function deleteBuriedRecord(req, res, idRoom) {
   const sqlBuried = public.getSoftDeleteByIdStatement(buriedJson);
   const sqlList = [sqlBuried];
 
-  // 删除后该墓位是否仍有其他活动下葬记录,以及剩余最早下葬日:均在事务内统计(见下方费用链例程) 20261021 调整,
+  // 删除后该墓位是否仍有其他活动下葬记录:在事务内统计,不参与链首解析 20261021 调整, 20261212 收缩,
 
   let oldRow = null;
   try {
@@ -186,31 +188,31 @@ async function deleteBuriedRecord(req, res, idRoom) {
     return public.handleQueryError(res, error);
   }
 
-  // 下葬删除后统一维护管理期限(⑤,同下葬页删除),无收款仅置 startDate/endDate=min,有收款整链重排 20261018 新增,
-  // 20261021 审查修复中C:剩余下葬统计、墓位状态回置、期限重排的读与写一并收进同一事务(先锁墓位行),
-  // 原先事务外读计数、事务内写回在并发删除时会拿旧快照覆写丢更新;链首日改为在软删生效后统计,不再把本次被删记录算进去,
+  // 下葬删除只维护墓位下葬态:剩余活动下葬记录为零则回置未完成 20260923 保留;
+  // 20261212 口径再收紧:删除下葬不再重写 room.startDate/endDate,也不再重排该墓位 adminfee 起止
+  // (原“同下葬页删除”的整链重排随之移除 20261018 新增, 20261212 撤销),
+  // 20261021 审查修复中C:计数与回置的读写仍一并收进同一事务(先锁墓位行),
+  // 原先事务外读计数、事务内写回在并发删除时会拿旧快照覆写丢更新;计数在软删生效后统计,不把本次被删记录算进去,
   sqlList.push(async (conn) => {
-    await public.runFeeChainTx(conn, {
-      dataBase: req.data.dataBase,
-      idRoom,
+    await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
+    const remainRows = await public.queryWith(
+      conn,
+      `select count(*) as cnt from ${req.data.dataBase}.buried where isDeleted = 0 and idRoom = ? and idBuried <> ?`,
+      [idRoom, idBuried],
+    );
+    const remain = remainRows && remainRows.length > 0 ? Number(remainRows[0].cnt) : 0;
+    if (remain > 0) {
+      // 仍有其他活动下葬记录:下葬态保持已下葬,不写任何语句,
+      return 0;
+    }
+    // 已无其他活动下葬记录:墓位下葬状态回置未完成 20260923 保留,
+    return public.execWith(conn, [public.getUpdateByIdStatement({
+      table: req.data.dataBase + '.room',
       operator: req.data.userName,
-      remainSql:
-        `select count(*) as cnt, min(burialDate) as minBurial from ${req.data.dataBase}.buried ` +
-        `where isDeleted = 0 and idRoom = ? and idBuried <> ?`,
-      remainParams: [idRoom, idBuried],
-      onRemain: async (connection, remain) => {
-        if (remain === 0) {
-          // 已无其他活动下葬记录:墓位下葬状态回置未完成 20260923 保留,
-          await public.execWith(connection, [public.getUpdateByIdStatement({
-            table: req.data.dataBase + '.room',
-            operator: req.data.userName,
-            idfield: 'idRoom',
-            idvalue: idRoom,
-            intoStatus: 'statusType.intoStatusEnum.incomplet',
-          })]);
-        }
-      },
-    });
+      idfield: 'idRoom',
+      idvalue: idRoom,
+      intoStatus: 'statusType.intoStatusEnum.incomplet',
+    })]);
   });
 
   // 删除的下葬记录含联系人时,同步软删 contacts 中 同墓位/同名 的活动联系人(电话非空时一并匹配),并同步 room.contacts 聚合

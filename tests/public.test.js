@@ -189,6 +189,32 @@ test('保留列防护:更新语句剔除 isDeleted/isAccount/dataBaseName/uuid/c
   assert.strictEqual(dirty.isDeleted, 1);
 });
 
+// 创建日期开口(20261212 新增):新建语句默认仍写服务端审计时间,只有调用方显式传
+// options.createDate 才采纳(目前仅墓位销售页开放人工录入);入参携的 createDate 一律不信,
+// 保证“谁在写保留列”仍可通过 grep options.createDate 穷举,
+test('getInsertStatement: createDate 默认服务端时间,仅显式 options.createDate 可覆盖', () => {
+  const json = { table: 'gm_data_001.sale', idRoom: '1000001', payer: '张三', createDate: '2000-01-01 00:00:00' };
+
+  const auto = public.getInsertStatement(json);
+  assert.ok(auto.sql.includes('createDate'), 'INSERT 列清单仍包含 createDate');
+  assert.ok(!auto.params.includes('2000-01-01 00:00:00'), '入参 createDate 不得直接落库');
+  assert.ok(
+    auto.params.some((param) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(String(param))),
+    '默认应写入服务端当前时间',
+  );
+
+  const manual = public.getInsertStatement(json, { createDate: '2022-03-05' });
+  assert.ok(manual.params.includes('2022-03-05'), '显式 options.createDate 应覆盖审计时间');
+  assert.ok(!manual.params.includes('2000-01-01 00:00:00'), '被覆盖的入参值不得残留在参数里');
+
+  // 多行 INSERT 不走该开口:批量建行不得被人手日期覆盖,与单行口径分开钉住,
+  const multi = public.getMultiRowInsertStatements({
+    table: 'gm_data_001.room',
+    payloads: [{ table: 'gm_data_001.room', region: '福东', createDate: '2000-01-01 00:00:00' }],
+  });
+  assert.ok(!multi[0].params.includes('2000-01-01 00:00:00'), '多行 INSERT 仍不得采纳入参 createDate');
+});
+
 // 生成列防护(20261203 修复):room.serialNoKey / room.coordKey 是 MySQL VIRTUAL 生成列,
 // 出现在 INSERT 列清单或 UPDATE 的 SET 中会直接报 3105(ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN)。
 // 前端「修改墓位」把列表整行原样回传,这两个键必然在 req.body 里,因此构造器必须按目标表剔除,

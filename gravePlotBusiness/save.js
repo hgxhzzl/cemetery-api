@@ -6,7 +6,7 @@ module.exports = router;
 
 // 墓位业务保存:代码独立于 sale/reserve/buried 模块,但数据表复用原有业务表——
 // type=sale 落 sale 表+联动 buried/room/contacts, type=reserve 落 reserve 表(联动墓位状态),
-// type=buried 落 buried 表(锚定管理费日期/置已下葬/deceased 聚合/联系人同步,同下葬页登记),
+// type=buried 落 buried 表(置已下葬/deceased 聚合/联系人同步,同下葬页登记;20261212 起不再联动管理费起止日期),
 // type=certificate 落 burial_cert 表(安葬证设置,仅本表不联动),
 // type=remark 直接更新 room.remark(墓位备注,仅本列不联动),
 // type=adminfee 落 adminfee 表(管理费收款,旧独立收款页下线后由卡片“管理期”入口承接,
@@ -51,6 +51,13 @@ router.post('/insert', async (req, res) => {
   // 销售形态:落 sale 表,同步 room 置已销售+buyer/serialNo,付款人非空时同步新增 contacts 联系人,
   // 并向 buried 新增一条下葬记录(安葬者三字段+购墓人映射,同事务,不联动下葬状态机) 20260923 修改,
   if (type === 'sale') {
+    // 销售日期必填且为链首锚点(20261212 口径变更):表单已不可清空,它同时决定本墓位管理期限起点;
+    // 缺失/非法一律 400 且不发任何写库语句——空锚会命中期限例程的归零分支(清空 room 起止并软删全部活动收款) 20261212 新增,
+    const saleAnchorDay = public.feeMinDay(req.body.createDate);
+    if (!saleAnchorDay) {
+      return public.respondError(res, 400, 'createDate参数错误!');
+    }
+
     // 安葬者五字段属 buried 表、联系人四字段属 contacts 表,先捕获并从 sale 写入字段中剔除 20260923 新增 20261011 补充死亡日期,
     const { deceased, deathDate, burialDate, deceasedIDCard, deceasedRelation, payer, payerPhone, payerIDCard, serialNo } = public.captureSaleFormFields(req.body);
 
@@ -100,7 +107,9 @@ router.post('/insert', async (req, res) => {
     public.normalizePriceField(req.body);
     delete req.body.idBusiness;
 
-    var sql = public.getInsertStatement(req.body);
+    // 销售日期按日级归一后落 sale.createDate(链首日与落库值取同一个来源,不各自解析),
+    // 与 getInsertStatement 的服务端审计时间开口配合——保留列的改写集中在显式参数上 20261212 新增,
+    var sql = public.getInsertStatement(req.body, { createDate: public.fmtFeeDay(saleAnchorDay) });
     let sqlList = [];
     sqlList.push(sql);
     // 捕获 sale 新插入记录的 idSale(同连接),供 buried 插入引用 20260923 新增,
@@ -145,28 +154,24 @@ router.post('/insert', async (req, res) => {
       operator: req.data.userName,
     }));
 
-    // 下葬日期非空时置墓位已下葬状态(销带下葬场景补齐) 20261004 新增;管理期限并入下葬例程A统一维护(G1),不再走"有收款就不动"旧口径 20261018 调整,
+    // 下葬日期非空时置墓位已下葬状态(销带下葬场景补齐):下葬态仍由下葬事实驱动 20261004 新增,
     if (public.hasFilledValue(burialDate)) {
       sqlList.push({
         sql: `update ${req.data.dataBase}.room set intoStatus = ? where idRoom = ?`,
         params: ['statusType.intoStatusEnum.buried', idRoom],
       });
-      // 销带下葬并入下葬例程A统一维护管理期限:变更后最早下葬日=min(现有活动下葬,本次下葬日);有收款整链重排、无收款置 startDate=endDate=min 20261018 G1 新增,
-      // 20261021 审查修复中C:链首日与活动收款行的读、重排结果的写一并收进同一事务(先锁墓位行),消除事务外读旧快照再全量覆写的丢更新窗口,
-      sqlList.push(async (conn) => {
-        await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
-        const minRows = await public.queryWith(
-          conn,
-          `select min(burialDate) as minBurial from ${req.data.dataBase}.buried where idRoom = ? and isDeleted = 0`,
-          [idRoom],
-        );
-        const anchorDay = public.feeMinDay(
-          minRows && minRows.length > 0 ? minRows[0].minBurial : null,
-          burialDate,
-        );
-        await public.applyFeePeriodRecascadeTx(conn, req.data.dataBase, idRoom, req.data.userName, anchorDay);
-      });
     }
+
+    // 管理期限链首自 20261212 改为销售日期:本次提交的销售日期即锚,下葬日期不再影响 room 起止
+    // (不再是“填了下葬日期才重排”的条件分支,只要提交销售就按销售日期定链首);
+    // 无活动收款时 startDate=endDate=销售日期,有收款时按 createDate 升序整链顺延并回写 room.endDate=链尾;
+    // 新建销售与管理期修改是全站仅两个“定锚入口”,故显式 keepRoomStartDate:false 允许重写 room.startDate
+    // (其余链写入一律为 true,不得覆盖管理期人工值) 20261212 调整;
+    // 读写仍收进同一事务(先锁墓位行) 20261021 审查修复中C, 20261212 改锚,
+    sqlList.push(async (conn) => {
+      await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
+      await public.applyFeePeriodRecascadeTx(conn, req.data.dataBase, idRoom, req.data.userName, saleAnchorDay, null, { keepRoomStartDate: false });
+    });
 
     if (public.hasFilledValue(payer)) {
       const contactsJson = {
@@ -222,7 +227,8 @@ router.post('/insert', async (req, res) => {
     return public.Transaction(sqlList, res);
   }
 
-  // 下葬形态:落 buried 表,锚定管理费起止日期、置墓位已下葬、deceased 聚合、联系人同步(同下葬页登记) 20260923 新增,
+  // 下葬形态:落 buried 表,置墓位已下葬、deceased 聚合、联系人同步(同下葬页登记) 20260923 新增;
+  // 20261212 口径再收紧:不再锁定/重排管理费起止日期,
   if (type === 'buried') {
     const contactsName = req.body.contacts;
     const contactsPhone = req.body.contactsphone !== undefined ? req.body.contactsphone : req.body.contactsPhone;
@@ -237,21 +243,9 @@ router.post('/insert', async (req, res) => {
 
     const sqlList = [public.getInsertStatement(req.body)];
 
-    // 下葬变动统一维护管理期限(同下葬页新增):变更后最早下葬日=min(现有活动下葬,本次下葬日);无收款仅置 startDate/endDate=min,有收款整链重排 20261018 ⑤ 新增,
-    // 20261021 审查修复中C:读写一并收进同一事务(先锁墓位行),
-    sqlList.push(async (conn) => {
-      await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
-      const minRows = await public.queryWith(
-        conn,
-        `select min(burialDate) as minBurial from ${req.data.dataBase}.buried where idRoom = ? and isDeleted = 0`,
-        [idRoom],
-      );
-      const anchorDay = public.feeMinDay(
-        minRows && minRows.length > 0 ? minRows[0].minBurial : null,
-        req.body.burialDate,
-      );
-      await public.applyFeePeriodRecascadeTx(conn, req.data.dataBase, idRoom, req.data.userName, anchorDay);
-    });
+    // 下葬变动不再触碰管理期限(20261212 口径再收紧):新增下葬既不重写 room.startDate/endDate,也不重排该墓位
+    // adminfee 起止——期限只由“销售新建”与“管理期修改”两个入口决定;本分支仍只作事实登记,
+    // 驱动墓位下葬态(见下方 intoStatus 置位)与 room.deceased 聚合 20261018 ⑤ 新增, 20261212 撤销,
 
     const json = {
       table: req.data.dataBase + '.room',
@@ -317,19 +311,13 @@ router.post('/insert', async (req, res) => {
   }
 
   // 管理费形态:落 adminfee 表(原 adminfee/save.js 新建逻辑整体迁入,旧独立收款页与 /api/adminfee-save 已下线) 20261203 迁移,
-  // 收款前置校验:缴费年限须大于 0;且该墓位已有活动下葬记录(管理费锚定首次下葬,与删除/重排口径一致),
+  // 收款前置校验:缴费年限须大于 0,
+  // (原“该墓位须已有活动下葬记录”的前置校验自 20261212 拆除:其成立理由是“管理费锚定首次下葬”,
+  // 链首改为销售日期优先后收款不再依赖下葬事实,未下葬的墓位同样可收取管理费) 20261212 修改,
   if (type === 'adminfee') {
     const termYearsNum = Number(req.body.termYears);
     if (!Number.isFinite(termYearsNum) || termYearsNum <= 0) {
       return res.status(400).json({ error: '缴费年限必须大于0，请重新填写!' });
-    }
-    try {
-      const hasBurial = await public.hasActiveBurial(req.data.dataBase, idRoom);
-      if (!hasBurial) {
-        return res.status(400).json({ error: '该墓位尚无下葬记录，请先登记下葬后再收取管理费!' });
-      }
-    } catch (error) {
-      return public.handleQueryError(res, error);
     }
 
     // 联系人同步所需值:付款人/电话/身份证号(库列原始拼写 payePrhone),浅拷贝语句函数不变更 req.body,此处先捕获 20261017 新增,
@@ -346,6 +334,8 @@ router.post('/insert', async (req, res) => {
     // 期限链式顺延:已有活动记录 + 本次新增(创建日期最新恒为链尾)一并计算,
     // 本条起止日期以链值覆盖后再写库,历史记录偏离链值的一并出更新语句 20261018 新增,
     // 链首日期与活动收款行的读取、本条起止日期的计算与落库一并收进同一事务(先锁墓位行) 20261021 审查修复中C,
+    // 链首自 20261213 改为优先取 room.startDate(销售新建/管理期修改写入的墓位管理开始日期),为空才依次回落
+    // sale.createDate → min(burialDate) → 本次提交开始日期;收款明细顺延起点因此与墓位管理期保持同源,
     const bodyStartDate = req.body.startDate;
     sqlList.push(async (conn) => {
       await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
@@ -358,6 +348,7 @@ router.post('/insert', async (req, res) => {
 
       if (!anchorDay) {
         // 无链首兜底(room 与本条均无开始日,理论上前端已必填不会出现)：维持旧口径直写 20261018 补充,
+        // startDate 走 coalesce 仅补空不覆盖,与 keepRoomStartDate 口径一致 20261212 修改,
         await public.execWith(conn, [
           public.getInsertStatement(payload),
           {
@@ -388,8 +379,10 @@ router.post('/insert', async (req, res) => {
       });
       statements.push(public.getInsertStatement(payload));
       statements.push({
-        sql: `update ${req.data.dataBase}.room set startDate = coalesce((select min(burialDate) from ${req.data.dataBase}.buried where idRoom = ? and isDeleted = 0), startDate, ?), endDate = ? where idRoom = ?`,
-        params: [idRoom, public.fmtFeeDay(anchorDay), tailDate, idRoom],
+        // 收款变动只维护 room.endDate=链尾,不再回写 room.startDate(20261212 口径:链首只由销售新建/管理期修改设定)——
+        // 否则任意一次收款都会把「管理期修改」录入的人工开始日期拉回链首锚点 20261212 修改,
+        sql: `update ${req.data.dataBase}.room set endDate = ? where idRoom = ?`,
+        params: [tailDate, idRoom],
       });
       await public.execWith(conn, statements);
     });
@@ -447,7 +440,16 @@ router.post('/update', async (req, res) => {
     req.body.idvalue = idSale;
     delete req.body.idBusiness;
 
-    const statement = public.getUpdateByIdStatement(req.body);
+    // 销售日期必填(口径同新建):缺失/非法一律 400,不再做“填了才写、未填保留库中原值”的兼容——
+    // 它是销售日期统计口径与票据编号 yyyymm 前缀的来源,表单也不允许清空;落库值与新建一样取同一个解析结果,
+    // 保留列 createDate 由显式 allow 放行 20261212 新增,
+    // 注意:修改销售时该字段只落 sale.createDate,不再用作期限链首(见下方下葬态事务项) 20261212 调整,
+    const saleAnchorDay = public.feeMinDay(req.body.createDate);
+    if (!saleAnchorDay) {
+      return public.respondError(res, 400, 'createDate参数错误!');
+    }
+    req.body.createDate = public.fmtFeeDay(saleAnchorDay);
+    const statement = public.getUpdateByIdStatement(req.body, { allow: ['createDate'] });
 
     const saleTable = req.data.dataBase + '.sale';
     try {
@@ -495,28 +497,13 @@ router.post('/update', async (req, res) => {
       // 全空且无记录则跳过 20260923 新增,
       if (idRoom !== null) {
         const buriedTable = req.data.dataBase + '.buried';
-        // 一并取回原下葬日期:只有“本行原本有日期、本次提交为空”才计为取消(未填过日期的常规修改不进下方校验) 20261207 新增,
+        // 自 20261212 起不再取回原下葬日期:配套的“取消下葬日期且存在收款记录则拒绝”前置校验已拆除——
+        // 该校验的成立理由是“下葬日期即期限锚点,取消它会把链首清空并作废收款”;链首改为销售日期决定后,
+        // 取消下葬只是事实登记的撤销,不再影响 adminfee/room 起止,无须再拦 20261212 修改,
         const existing = await pool.query(
-          `SELECT idBuried, burialDate FROM ${buriedTable} WHERE idRoom = ? AND idSale = ? AND isDeleted = 0 LIMIT 1`,
+          `SELECT idBuried FROM ${buriedTable} WHERE idRoom = ? AND idSale = ? AND isDeleted = 0 LIMIT 1`,
           [idRoom, idSale],
         );
-        const existingRow = existing && existing.length > 0 ? existing[0] : null;
-        const excludeIdBuried = existingRow ? existingRow.idBuried : null;
-        // 取消下葬日期的前置校验:排除本行后该墓位再无“有日期的活动下葬记录”时,
-        // 下方期限重排会按 Rule2 清空 room 起止日期并软删全部活动收款记录(收款锚定首次下葬),
-        // 故存在收款记录时拒绝本次取消,口径与收款侧 hasActiveBurial 校验对称(无埋不可收款、有收款不可撤埋),
-        // 避开静默作废收费数据;本校验读与既有编号占位/记录存在性校验同属事务外先读后判,不新增覆写窗口 20261207 新增,
-        if (!public.hasFilledValue(burialDate) && public.hasFilledValue(existingRow && existingRow.burialDate)) {
-          const stillBuried = await public.hasActiveBurial(req.data.dataBase, idRoom, null, excludeIdBuried);
-          if (!stillBuried && (await public.hasActiveFee(req.data.dataBase, idRoom))) {
-            // 走统一失败信封而非手写 { error }(信封棘轮只减不增),回包形状与旧写法一致且多出 code/message,
-            return public.respondError(
-              res,
-              400,
-              '该墓位已有管理费收款记录，取消下葬日期会同时清空管理期限并作废收款记录，请先删除收款记录!',
-            );
-          }
-        }
         const buriedJson = {
           deceased: public.blankToEmpty(deceased),
           // 死亡/下葬日期可空:置 null 而非 ''(与其他字段不同——datetime 写空串在 sql_mode=STRICT_TRANS_TABLES 下会被 MySQL 拒),未填即抹空该列 20261011 新增/修复,
@@ -548,32 +535,28 @@ router.post('/update', async (req, res) => {
         // room.deceased 聚合同步:活动下葬记录 deceased 空格分隔同步到 room.deceased(逻辑同下葬页修改),随事务一致 20260923 新增,
         sqlList.push(public.getRoomDeceasedSyncSql(req.data.dataBase, idRoom));
 
-        // 销带下葬统一维护管理期限与墓位下葬态(G1,口径同新建/删除):本事务内 buried 行的插入/更新已由前面语句完成,
-        // 故直接按“有日期的活动下葬记录”统计计数与最早下葬日(与 hasActiveBurial 同一口径)——
-        // 本次补填日期计数转正即置已下葬,本次取消日期(清空)计数归零则期限归零且墓位下葬态退回未完成;
-        // 原修改分支完全不写 intoStatus(新建能置位而修改不能,取消后又残留“已下葬”),20261207 补齐为双向对齐;
-        // 20261021 审查修复中C:读写一并收进同一事务(先锁墓位行),本事务内已插入/更新的 buried 行也会被链首取值读到,
+        // 销带下葬统一维护墓位下葬态(G1,口径同新建/删除):本事务内 buried 行的插入/更新已由前面语句完成,
+        // 故按“有日期的活动下葬记录”计数驱动 intoStatus 双向对齐(本次补填日期置已下葬、清空则退回未完成);
+        // 20261212 调整:修改销售不再走期限链重排例程——room.startDate/endDate 与本墓位 adminfee 起止一律保持库中现值,
+        // 否则会冲掉「管理期修改」页人工录入的开始日期(新建销售仍按本次提交的销售日期定链首重排一次);
+        // 20261021 审查修复中C:读写一并收进同一事务(先锁墓位行),
         sqlList.push(async (conn) => {
-          await public.runFeeChainTx(conn, {
-            dataBase: req.data.dataBase,
-            idRoom,
+          await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
+          const burialRows = await public.queryWith(
+            conn,
+            `select count(*) as cnt from ${req.data.dataBase}.buried where isDeleted = 0 and idRoom = ? and burialDate is not null`,
+            [idRoom],
+          );
+          const remain = burialRows && burialRows.length > 0 ? Number(burialRows[0].cnt) : 0;
+          return public.execWith(conn, [public.getUpdateByIdStatement({
+            table: req.data.dataBase + '.room',
             operator: req.data.userName,
-            remainSql:
-              `select count(*) as cnt, min(burialDate) as minBurial from ${req.data.dataBase}.buried ` +
-              `where isDeleted = 0 and idRoom = ? and burialDate is not null`,
-            remainParams: [idRoom],
-            onRemain: async (connection, remain) => {
-              await public.execWith(connection, [public.getUpdateByIdStatement({
-                table: req.data.dataBase + '.room',
-                operator: req.data.userName,
-                idfield: 'idRoom',
-                idvalue: idRoom,
-                intoStatus: remain > 0
-                  ? 'statusType.intoStatusEnum.buried'
-                  : 'statusType.intoStatusEnum.incomplet',
-              })]);
-            },
-          });
+            idfield: 'idRoom',
+            idvalue: idRoom,
+            intoStatus: remain > 0
+              ? 'statusType.intoStatusEnum.buried'
+              : 'statusType.intoStatusEnum.incomplet',
+          })]);
         });
       }
 
@@ -612,7 +595,8 @@ router.post('/update', async (req, res) => {
     );
   }
 
-  // 下葬形态:按 idBuried 更新下葬记录,锚定管理费日期、保持已下葬、deceased 聚合、联系人同步(同下葬页修改) 20260923 新增,
+  // 下葬形态:按 idBuried 更新下葬记录,保持已下葬、deceased 聚合、联系人同步(同下葬页修改) 20260923 新增;
+  // 20261212 口径再收紧:不再锁定/重排管理费起止日期,
   if (type === 'buried') {
     const idBuried = public.parseNumericParam(req.body.idBusiness);
     const idRoom = public.parseNumericParam(req.body.idRoom);
@@ -689,21 +673,8 @@ router.post('/update', async (req, res) => {
 
     sqlList.push(public.getUpdateByIdStatement(req.body));
 
-    // 下葬变动统一维护管理期限(同下葬页修改):排除被改记录取其余最早下葬日再并入本次下葬日;无收款仅置 startDate/endDate=min,有收款整链重排 20261018 ⑤ 新增,
-    // 20261021 审查修复中C:读写一并收进同一事务(先锁墓位行),
-    sqlList.push(async (conn) => {
-      await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
-      const minRows = await public.queryWith(
-        conn,
-        `select min(burialDate) as minBurial from ${req.data.dataBase}.buried where idRoom = ? and isDeleted = 0 and idBuried <> ?`,
-        [idRoom, idBuried],
-      );
-      const anchorDay = public.feeMinDay(
-        minRows && minRows.length > 0 ? minRows[0].minBurial : null,
-        req.body.burialDate,
-      );
-      await public.applyFeePeriodRecascadeTx(conn, req.data.dataBase, idRoom, req.data.userName, anchorDay);
-    });
+    // 下葬变动不再触碰管理期限(口径同下葬新增,20261212 撤销):修改下葬日期/安葬信息都不重写 room 起止,
+    // 也不重排 adminfee 链;期限调整请走「管理期修改」页 20261018 ⑤ 新增, 20261212 撤销,
 
     const json = {
       table: req.data.dataBase + '.room',
@@ -853,7 +824,8 @@ router.post('/update', async (req, res) => {
 
     const sqlList = [];
     // 期限链式顺延(同新建):本条年限以本次提交新值参与计算(库中旧行尚未更新),
-    // 整链重排与本条更新一并收进同一事务(先锁墓位行) 20261018 新增 20261021 审查修复中C,
+    // 整链重排与本条更新一并收进同一事务(先锁墓位行) 20261018 新增 20261021 审查修复中C;
+    // 链首同样自 20261213 优先取 room.startDate(重排早期记录时不得把链拉回销售日期),
     const bodyStartDate = req.body.startDate;
     sqlList.push(async (conn) => {
       await public.lockFeeChainRoot(conn, req.data.dataBase, idRoom);
@@ -898,8 +870,10 @@ router.post('/update', async (req, res) => {
       delete payload.endDate;
       statements.push(public.getUpdateByIdStatement(payload));
       statements.push({
-        sql: `update ${req.data.dataBase}.room set startDate = coalesce((select min(burialDate) from ${req.data.dataBase}.buried where idRoom = ? and isDeleted = 0), startDate, ?), endDate = ? where idRoom = ?`,
-        params: [idRoom, public.fmtFeeDay(anchorDay), tailDate, idRoom],
+        // 收款变动只维护 room.endDate=链尾,不再回写 room.startDate(20261212 口径:链首只由销售新建/管理期修改设定)——
+        // 否则任意一次收款都会把「管理期修改」录入的人工开始日期拉回链首锚点 20261212 修改,
+        sql: `update ${req.data.dataBase}.room set endDate = ? where idRoom = ?`,
+        params: [tailDate, idRoom],
       });
       await public.execWith(conn, statements);
     });
