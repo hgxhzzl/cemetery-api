@@ -49,7 +49,6 @@ function normalize(body) {
     enabled,
     accessKeyId: text(body.accessKeyId).slice(0, 80),
     signName: text(body.signName).slice(0, 40),
-    shortName: text(body.shortName).slice(0, 40),
     templateBefore: text(body.templateBefore).slice(0, 40),
     templateAfter: text(body.templateAfter).slice(0, 40),
     contactPhone: text(body.contactPhone).slice(0, 20),
@@ -159,18 +158,17 @@ router.post('/save', async (req, res) => {
   const reportToken = current.reportToken || generateReportToken();
 
   const sql = `insert into ${smsConfig.PLATFORM_DATABASE}.sms_config
-      (idConfig, enabled, provider, accessKeyId, accessKeySecret, signName, shortName,
+      (idConfig, enabled, provider, accessKeyId, accessKeySecret, signName,
        templateBefore, templateAfter, contactPhone, dailyMax, unitPrice,
        sendWindowStart, sendWindowEnd, minIntervalHours, retryMax, reportToken, operator,
        createDate, modifyDate)
-    values (1, ?, 'aliyun', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now(), now())
+    values (1, ?, 'aliyun', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now(), now())
     on duplicate key update
       enabled = values(enabled),
       provider = values(provider),
       accessKeyId = values(accessKeyId),
       accessKeySecret = if(values(accessKeySecret) = '', accessKeySecret, values(accessKeySecret)),
       signName = values(signName),
-      shortName = values(shortName),
       templateBefore = values(templateBefore),
       templateAfter = values(templateAfter),
       contactPhone = values(contactPhone),
@@ -191,7 +189,6 @@ router.post('/save', async (req, res) => {
       values.accessKeyId,
       secretCipher,
       values.signName,
-      values.shortName,
       values.templateBefore,
       values.templateAfter,
       values.contactPhone,

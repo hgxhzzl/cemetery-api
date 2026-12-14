@@ -125,7 +125,6 @@ const config = {
     accessKeyId: process.env.SMS_ACCESS_KEY_ID || '',
     accessKeySecret: process.env.SMS_ACCESS_KEY_SECRET || '',
     signName: process.env.SMS_SIGN_NAME || '',
-    shortName: process.env.SMS_SHORT_NAME || '',
     templateBefore: process.env.SMS_TEMPLATE_BEFORE || '',
     templateAfter: process.env.SMS_TEMPLATE_AFTER || '',
     contactPhone: process.env.SMS_CONTACT_PHONE || '',

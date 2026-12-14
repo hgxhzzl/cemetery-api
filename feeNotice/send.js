@@ -205,7 +205,10 @@ router.post('/send', async (req, res) => {
           conf,
           // 模板变量名必须与报备模板逐字一致(park/room/date/tel)
           params: {
-            park: conf.shortName,
+            // ${park} 取该墓位自己的园区名(20261214 调整):一个部署下常有多园区(南山/佑福、南山/佑禄),
+            // 原先取配置页的固定简称,会让全园短信都自称同一个名字;room.park 为 NOT NULL,
+            // 后两级只是防脏数据兜底,不依赖已废弃的 shortName
+            park: text(room.park) || text(room.region) || '本园',
             room: `${text(room.region)}${text(room.park)}${text(room.xyNumber)}`,
             date: formatDay(room.endDate),
             tel,

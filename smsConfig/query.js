@@ -23,7 +23,6 @@ router.get('/query', async (req, res) => {
         secretMask: conf.secretMask,
         secretError: conf.secretError,
         signName: conf.signName,
-        shortName: conf.shortName,
         templateBefore: conf.templateBefore,
         templateAfter: conf.templateAfter,
         contactPhone: conf.contactPhone,

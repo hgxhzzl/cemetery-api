@@ -586,7 +586,6 @@ CREATE TABLE `sms_config` (
   `accessKeyId` varchar(80) NOT NULL DEFAULT '' COMMENT 'AK ID，非敏感，可明文',
   `accessKeySecret` varchar(500) NOT NULL DEFAULT '' COMMENT 'AES-256-GCM 密文(iv:tag:cipher base64)',
   `signName` varchar(40) NOT NULL DEFAULT '',
-  `shortName` varchar(40) NOT NULL DEFAULT '' COMMENT '模板 ${park} 取值',
   `templateBefore` varchar(40) NOT NULL DEFAULT '',
   `templateAfter` varchar(40) NOT NULL DEFAULT '',
   `contactPhone` varchar(20) NOT NULL DEFAULT '',
@@ -608,7 +607,9 @@ CREATE TABLE `sms_config` (
 -- ----------------------------
 -- 默认行只保证“单行表有那一行”:enabled=0 + 各字段留空 → channelReady=false,配置页据此提示还缺哪几项,
 -- 避免“看起来配好了其实发不出去”;具体 AK/签名/模板由园方在「短信提醒设置」页 105109 自行填写 20261213 新增,
-INSERT INTO `sms_config` VALUES (1, 0, 'aliyun', '', '', '', '', '', '', '', 500, 0.0450, '09:00', '20:00', 24, 3, '', '', '2026-12-13 00:00:00', '2026-12-13 00:00:00');
+-- 20261214 调整:园方常有多园区,短信 ${park} 改取每个墓位自己的 room.park,
+-- 「园区简称」配置项废弃,本建表语句不再包含 shortName 列(存量库可保留该空列,不影响读写),
+INSERT INTO `sms_config` VALUES (1, 0, 'aliyun', '', '', '', '', '', '', 500, 0.0450, '09:00', '20:00', 24, 3, '', '', '2026-12-13 00:00:00', '2026-12-13 00:00:00');
 
 -- ----------------------------
 -- Table structure for reserve

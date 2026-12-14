@@ -65,7 +65,6 @@ router.post('/test', async (req, res) => {
     // 密钥留空代表“沿用已保存的”;填写了就用表单值,不落库
     accessKeySecret: text(body.accessKeySecret) || current.accessKeySecret,
     signName: text(body.signName) || current.signName,
-    shortName: text(body.shortName) || current.shortName,
     templateBefore: text(body.templateBefore) || current.templateBefore,
     templateAfter: text(body.templateAfter) || current.templateAfter,
     contactPhone: text(body.contactPhone) || current.contactPhone,
@@ -98,7 +97,8 @@ router.post('/test', async (req, res) => {
     templateCode: templateCode || 'SMS_TEST',
     conf,
     params: {
-      park: conf.shortName || '本园',
+      // 测试发送没有具体墓位,${park} 用占位文案;真实发送取 room.park(20261214 调整)
+      park: '本园',
       room: '测试园区测试区A-01',
       date: formatDay(30),
       tel: conf.contactPhone || phone,
