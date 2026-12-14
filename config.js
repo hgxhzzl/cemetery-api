@@ -39,6 +39,16 @@ function buildSecurityWarnings() {
   if (corsOrigin === '*' || corsOrigin.split(',').some((item) => item.trim() === 'null')) {
     warnings.push('CORS_ORIGIN 过于宽松: ' + corsOrigin);
   }
+  // 短信通道的两个软告警(20261213 新增):都不会阻断启动,但两者均会造成“看起来能用、实际发不出/发错”,
+  // ① 缺主密钥时配置页能打开却存不进去(加密即失败),已有密文也无法解密 → 页面会提示重填 AK;
+  //    只在“已摆过短信相关变量”时告警,新装的纯本地环境不会被打扰,
+  if (!process.env.SMS_CONFIG_SECRET && (process.env.SMS_ACCESS_KEY_ID || process.env.SMS_CHANNEL_ENABLED === 'true')) {
+    warnings.push('SMS_CONFIG_SECRET 未配置:短信提醒设置的 AK 无法加密保存/解密,请补齐并进备份清单');
+  }
+  // ② 演练模式开着时短信不会真的发出,现场却会收到“已提醒”的台账 → 上线环境务必确认为 false,
+  if (process.env.SMS_DRY_RUN === 'true') {
+    warnings.push('SMS_DRY_RUN=true:短信演练模式开启,不会真发短信(台账仍会写入“已提交”,适合培训/验收)');
+  }
   return { warnings, fatal };
 }
 
@@ -99,6 +109,50 @@ const config = {
     startDelayMs: toNumber(process.env.RESERVE_EXPIRE_START_DELAY_MS, 60_000),
     batchSize: toNumber(process.env.RESERVE_EXPIRE_BATCH_SIZE, 200),
     operator: process.env.RESERVE_EXPIRE_OPERATOR || '系统自动清理',
+  },
+  // 短信通道(20261213 新增):本块只是 lib/smsConfig.js 的**首次初始化种子**。
+  // 标“随租户”的 15 项真正存于 gm_data_000.sms_config(配置页 105109 由各园自行维护),
+  // 表里无记录/该字段为空时才回落这里的同名项;禁止业务代码直接读 process.env.SMS_*,
+  // 只能经 getSmsConfig(dataBase) 取值——两处读同一件事必然分叉。
+  // 整机项(endpoint/regionId/apiVersion/timeoutMs/batchSize/dryRun/reportTimeoutHours/reportDailyCron)
+  // 不开放给园方:演练模式被误开会被当成“发了但没收到”。
+  sms: {
+    provider: process.env.SMS_PROVIDER || 'aliyun',
+    endpoint: process.env.SMS_ENDPOINT || 'dysmsapi.aliyuncs.com',
+    regionId: process.env.SMS_REGION_ID || 'cn-hangzhou',
+    apiVersion: process.env.SMS_API_VERSION || '2017-05-25',
+    // 随租户项的 env 种子
+    accessKeyId: process.env.SMS_ACCESS_KEY_ID || '',
+    accessKeySecret: process.env.SMS_ACCESS_KEY_SECRET || '',
+    signName: process.env.SMS_SIGN_NAME || '',
+    shortName: process.env.SMS_SHORT_NAME || '',
+    templateBefore: process.env.SMS_TEMPLATE_BEFORE || '',
+    templateAfter: process.env.SMS_TEMPLATE_AFTER || '',
+    contactPhone: process.env.SMS_CONTACT_PHONE || '',
+    channelEnabled: process.env.SMS_CHANNEL_ENABLED === 'true',
+    dailyMax: toNumber(process.env.SMS_DAILY_MAX, 500),
+    unitPrice: toNumber(process.env.SMS_UNIT_PRICE, 0.045),
+    sendWindow: process.env.SMS_SEND_WINDOW || '09:00-20:00',
+    minIntervalHours: toNumber(process.env.SMS_MIN_INTERVAL_HOURS, 24),
+    retryMax: toNumber(process.env.SMS_RETRY_MAX, 3),
+    reportToken: process.env.SMS_REPORT_TOKEN || '',
+    // 整机项
+    reportIpWhitelist: String(process.env.SMS_REPORT_IP_WHITELIST || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+    reportTimeoutHours: toNumber(process.env.SMS_REPORT_TIMEOUT_HOURS, 48),
+    // 空字符串是“关闭补拉”的合法配置,不能用 || 取默认值
+    reportDailyCron: process.env.SMS_REPORT_DAILY_CRON === undefined ? '03:20' : String(process.env.SMS_REPORT_DAILY_CRON),
+    dryRun: process.env.SMS_DRY_RUN === 'true',
+    // 单批提交条数也是单次提交上限(方案 §6.1:前端限制 + 后端再校验)
+    batchSize: toNumber(process.env.SMS_BATCH_SIZE, 200),
+    timeoutMs: toNumber(process.env.SMS_TIMEOUT_MS, 10_000),
+    // 加解密 sms_config.accessKeySecret 的 AES-256-GCM 主密钥(每台机器不同、不进 git);
+    // 丢了不崩(页面提示重填 AK),但所有租户的 AK 都要重来,故必须进备份清单
+    configSecret: process.env.SMS_CONFIG_SECRET || '',
+    // 回执地址对外基址;为空时按请求头 X-Forwarded-* 推导
+    publicBaseUrl: process.env.SMS_PUBLIC_BASE_URL || '',
   },
   auth: {
     jwtSecret: process.env.JWT_SECRET,

@@ -11,6 +11,12 @@ const demoRequestTable = require('./demoRequest/table');
 // 租户库名闸门(审查修复 20261021 二轮 P0-1):验签后、业务前的单点校验,实现见 tenant.js,
 // 预定到期自动清理(lib 层不反向依赖 tenant,故这里把租户库名单以回调注入) 20261207 新增,
 const reserveExpire = require('./lib/reserveExpire');
+// 短信通道配置表:启动时幂等建表,表结构变更时与 gm_data_000.sql 同步 20261213 新增,
+const smsConfig = require('./lib/smsConfig');
+// 短信回执拉取(轮询补偿):推送可能丢失/被防火墙拦,靠回查补齐最终态 20261213 新增,
+const smsReportPull = require('./lib/smsReportPull');
+// 欠费短信台账 fee_notice 的 DDL 与脚本、gm_data_000.sql 三处同一口径 20261213 新增,
+const feeNotice = require('./lib/feeNotice');
 const tenant = require('./tenant');
 const config = require('./config');
 const requestContext = require('./requestContext');
@@ -138,9 +144,15 @@ app.use(async function (req, res, next) {
 // 免认证口径与原 express-jwt unless 一致:根路径/登录/菜单接口(菜单靠已解析身份过滤,未带 token 时走匿名分支),
 // 推广站演示预约是面向未登录访客的获客入口,同样豁免;该豁免必须与 routeRegistry 的 demo-request 条目成对出现,
 // 只改一侧会导致请求 401 或注册表体检抛错 20261130 新增,
-const AUTH_EXEMPT_PATHS = ['/', '/api/login', '/api/get-menu-list-i18n', '/api/demo-request'];
+// 短信回执回推口:运营商不带 JWT,回执鉴权在路由内(每租户 reportToken + IP 白名单),
+// 故需与 /api/sms-report 注册表条目的 loginOnly + reason 成对存在 20261213 新增,
+const AUTH_EXEMPT_PATHS = ['/', '/api/login', '/api/get-menu-list-i18n', '/api/demo-request', '/api/sms-report'];
 app.use(function (req, res, next) {
-  if (AUTH_EXEMPT_PATHS.includes(req.path)) {
+  // 原为 includes(req.path) 精确匹配,而 /api/sms-report/:dataBase 的 path 永远不等于前缀 ——
+  // 只加白名单不改成前缀判断,回调会恒 401(且注册表体检看不出问题),故这里统一改成“相等或子路径”,
+  // 仍要求 p + '/' 作边界,避免 /api/loginX 这类同前缀异构路径被意外放行 20261213 修改,
+  const exempt = AUTH_EXEMPT_PATHS.some((p) => req.path === p || req.path.startsWith(p + '/'));
+  if (exempt) {
     return next();
   }
   if (!req.data) {
@@ -191,7 +203,23 @@ Promise.all([
   loginState.ensureTable(),
   device.ensureTable(),
   demoRequestTable.ensureTable(),
-  tenant.ensureLoaded(),
+  // sms_config 建在平台库 gm_data_000(多租户配置项),缺表会让配置页与发送同时失败,
+  // 与 loginState 同口径:启动即幂等建表,不依赖人工执行 SQL 20261213 新增,
+  smsConfig.ensureTable(),
+  // fee_notice 建在**租户库**里(业务台账),但模板库也要有(新租户建库靠 CREATE TABLE LIKE 复制),
+  // 必须串在 ensureLoaded 之后才能拿到库名单,不能与它同层并发;单库失败只告警不阻塞启动
+  // ——一个租户库权限异常不应把整站拖成起不来,该库的名单页会以缺表错误暴露 20261213 新增,
+  tenant.ensureLoaded().then(() =>
+    Promise.all(
+      [tenant.PLATFORM_DATABASE, ...tenant.listTenantDatabases()].map((dataBase) =>
+        database
+          .query(feeNotice.buildCreateTableSql(dataBase))
+          .catch((error) =>
+            console.warn(`[startup] fee_notice 建表失败(${dataBase}):`, error.sqlMessage || error.message),
+          ),
+      ),
+    ),
+  ),
   permissionTemplate.loadFromDatabase(),
 ]).then(() => {
   // 模板就绪后再挂业务路由:mountApiRoutes 内的注册表体检会按 menu.powerConfig 校验每个 functionPower 守卫,
@@ -208,6 +236,10 @@ Promise.all([
     // 预定到期自动清理:每日定点 + 启动后延迟补跑一轮(上方 tenant.ensureLoaded() 已保证名单就绪);
     // 定时器均 unref,不阻止优雅停机;RESERVE_EXPIRE_ENABLED=false 可整体关闭 20261207 新增,
     reserveExpire.startAutoExpire({ listDatabases: () => tenant.listTenantDatabases() });
+    // 短信回执补齐:每日定点回查“已提交未拿到回执”的记录,同时把超时未落终态的
+    // pending 置 unknown、把卡在 sending 的僵尸行清成 uncertain(否则名单会永久处于“发送中”);
+    // SMS_REPORT_DAILY_CRON 置空即关闭,定时器 unref 不阻止优雅停机 20261213 新增,
+    smsReportPull.start({ listDatabases: () => tenant.listTenantDatabases() });
     // 敏感配置默认值告警:生产环境务必通过环境变量覆盖 20260917 新增,
     config.securityWarnings.forEach((warning) => console.warn('[security]', warning));
   });

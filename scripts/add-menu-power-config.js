@@ -15,11 +15,13 @@ const DB_NAME = 'gm_data_000';
 const TABLE_NAME = 'menu';
 const COLUMN_NAME = 'powerConfig';
 
-// 12 个功能级菜单的初始模板(与 gm_data_000.sql 的 menu INSERT 保持一致;独立预定菜单 103104 已下线)。
+// 14 个功能级菜单的初始模板(与 gm_data_000.sql 的 menu INSERT 保持一致;独立预定菜单 103104 已下线)。
 // 单功能菜单由 operator_power 旧的 useCreate/useModify/useDelete/usePower 布尔列迁移而来;
 // tagInfo/park/receiptConfig/cardColor 的整体保存按钮名为“设置提交”,动作键统一用 setting,
 // 配置类菜单都是单表单整体保存,不拆假粒度。
 // 只读查询菜单(saleQuery 等)与 LAYOUT 容器不做功能级管控,保持 NULL。
+// feeNotice/smsConfig 是 20261213 新增的两个菜单:feeNotice 只收“发送”唯一一个会产生外部费用的动作
+// (看名单跟发短信是两件事),smsConfig 与其余配置类菜单同口径只用 setting,
 const MENU_POWER_TEMPLATES = {
   account: { account: ['create', 'modify', 'delete'] },
   contract: { contract: ['create', 'modify', 'delete'] },
@@ -44,6 +46,8 @@ const MENU_POWER_TEMPLATES = {
   room: { room: ['create'] },
   transferOut: { transferOut: ['create', 'modify', 'delete'] },
   managementPeriod: { managementPeriod: ['modify'] },
+  feeNotice: { feeNotice: ['send'] },
+  smsConfig: { smsConfig: ['setting'] },
 };
 
 async function tableExists(connection, schema, table) {

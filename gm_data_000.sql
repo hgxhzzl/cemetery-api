@@ -98,6 +98,11 @@ INSERT INTO `account_power` VALUES ('105105', 1, 1, 1, 1, 0, 0, 0, 'menu.transfe
 -- 管理期限维护 20261204 由墓区业务(103100)迁入查询统计(105100):菜单 id 103109 -> 105107(菜单树/权限页按 id 升序渲染,排在本组末尾;
 -- 取 105107 而非 105106:存量库的 105106 已被「墓位迁出查询」占用,105107 在种子与存量库两边都空闲),权限行随之改 idMenu,其余授权位保持原值(仅 useMenu/修改)
 INSERT INTO `account_power` VALUES ('105107', 1, 0, 1, 0, 0, 0, 0, 'menu.managementPeriod', 'gm_data_000', 2, '', 'menu.managementPeriodDescribe');
+-- 105108 欠费短信提醒 / 105109 短信提醒设置 20261213 新增(功能级权限模板分别收 send / setting):
+-- 两项权限必须分开——能发短信的前台不必能看 AK,改配置通常是园区负责人,
+-- 存量库执行 npm run db:fee-notice-menu 幂等补齐同样的六行,
+INSERT INTO `account_power` VALUES ('105108', 1, 0, 0, 0, 0, 0, 0, 'menu.feeNotice', 'gm_data_000', 2, '', 'menu.feeNoticeDescribe');
+INSERT INTO `account_power` VALUES ('105109', 1, 0, 0, 0, 0, 0, 0, 'menu.smsConfig', 'gm_data_000', 2, '', 'menu.smsConfigDescribe');
 
 
 -- ----------------------------
@@ -194,6 +199,10 @@ INSERT INTO `menu` VALUES ('105105', 'transferOutQuery', 'transferOutQuery', '/t
 -- 不再参与墓区业务的“区域二级+页面三级”重组(menu.js 的区域重组名单已同步移出),菜单 id 同步改为 105107 以排在本组末尾(105106 在存量库已被墓位迁出查询占用),
 -- 名称取“管理期限查询”(与其余查询页的“XX查询”命名一致,也与 i18n menu.managementPeriod 一致),原先的“管理期限维护”仅是本表旧抄写,
 INSERT INTO `menu` VALUES ('105107', 'managementPeriod', 'managementPeriod', '/managementPeriod/index', '', NULL, '105100', '管理期限查询', 'Management Period Query', '{"managementPeriod":["modify"]}');
+-- 105108 欠费短信提醒:名单/统计只读,唯一写动作是“发送”(会产生真实短信费用且不可撤销),
+-- 故功能级模板只收 send;105109 短信提醒设置是配置类单表单整体保存,动作键沿用 setting 20261213 新增,
+INSERT INTO `menu` VALUES ('105108', 'feeNotice', 'feeNotice', '/feeNotice/index', '', NULL, '105100', '欠费短信提醒', 'Fee Notice', '{"feeNotice":["send"]}');
+INSERT INTO `menu` VALUES ('105109', 'smsConfig', 'smsConfig', '/smsConfig/index', '', NULL, '105100', '短信提醒设置', 'SMS Settings', '{"smsConfig":["setting"]}');
 
 -- ----------------------------
 -- Table structure for operator
@@ -263,6 +272,8 @@ INSERT INTO `operator_power` VALUES (100021, 1000, '105103', 1, NULL);
 INSERT INTO `operator_power` VALUES (100022, 1000, '105104', 1, NULL);
 INSERT INTO `operator_power` VALUES (100023, 1000, '105105', 1, NULL);
 INSERT INTO `operator_power` VALUES (100017, 1000, '105107', 1, NULL);
+INSERT INTO `operator_power` VALUES (100024, 1000, '105108', 1, NULL);
+INSERT INTO `operator_power` VALUES (100025, 1000, '105109', 1, NULL);
 
 
 -- ----------------------------
@@ -451,8 +462,8 @@ DROP TABLE IF EXISTS `period_change`;
 CREATE TABLE `period_change` (
   `idChange` bigint(20) NOT NULL AUTO_INCREMENT,
   `idRoom` bigint(20) NOT NULL,
-  `oldEndDate` datetime DEFAULT NULL COMMENT '原结束日期',
-  `newEndDate` datetime DEFAULT NULL COMMENT '新结束日期',
+  `oldStartDate` datetime DEFAULT NULL COMMENT '原开始日期',
+  `newStartDate` datetime DEFAULT NULL COMMENT '新开始日期',
   `isDeleted` smallint(1) unsigned zerofill DEFAULT '0' COMMENT '是否删除',
   `operator` varchar(40) DEFAULT '' COMMENT '操作人名',
   `modifyDate` datetime DEFAULT NULL COMMENT '修改日期',
@@ -519,6 +530,85 @@ CREATE TABLE `card_color` (
 -- ----------------------------
 -- 整库一套(同库多区域共用),恒一条记录且只做更新;初值 = 抽变量前四态硬编码色,保证上线前后视觉一致 20261011 新增
 INSERT INTO `card_color` VALUES (1, '{"unsold":{"color":"#FCF6EF","border":"#FCA678","isEnabled":true},"sold":{"color":"#F4FEF9","border":"#00A870","isEnabled":true},"buried":{"color":"#F4F8FE","border":"#0052D9","isEnabled":true},"expired":{"color":"#FCE5E5","border":"#D54941","isEnabled":true}}');
+
+-- ----------------------------
+-- Table structure for fee_notice
+-- 欠费短信发送台账(20261213 新增):每租户库一张(模板库同样建一份,新租户靠 CREATE TABLE LIKE 复制),
+-- 结构唯一事实来源与 lib/feeNotice.js 的 buildCreateTableSql、scripts/add-fee-notice-table.js 逐字一致(三处同步改),
+-- uk_fee_notice_round 是“同一墓位同一轮次只发一次”的幂等依据(续缴后 endDate 变→anchorDate 变→可再发一轮),
+-- uk_fee_notice_msg 让回执重复推送直接冲突而不改错行;submitStatus(提交态)与 reportStatus(送达态)必须分开存,
+-- 否“提交成功就显示已送达”会把服务商受理误当运营商报达,
+-- ----------------------------
+DROP TABLE IF EXISTS `fee_notice`;
+CREATE TABLE `fee_notice` (
+  `idNotice` bigint(20) NOT NULL AUTO_INCREMENT,
+  `idRoom` bigint(20) NOT NULL,
+  `noticeType` varchar(20) NOT NULL COMMENT '轮次:before30=到期前30天 / after30=到期后30天',
+  `anchorDate` datetime NOT NULL COMMENT '本轮锚定的管理到期日(room.endDate 快照,续缴后变化即开启新一轮)',
+  `region` varchar(20) DEFAULT NULL COMMENT '区域快照',
+  `park` varchar(20) DEFAULT NULL COMMENT '园区快照',
+  `xyNumber` varchar(20) DEFAULT NULL COMMENT '编号快照',
+  `contacts` varchar(20) DEFAULT NULL COMMENT '收信人姓名快照',
+  `phone` varchar(20) NOT NULL DEFAULT '' COMMENT '实际下发的手机号',
+  `submitStatus` varchar(20) NOT NULL DEFAULT 'sending' COMMENT '提交态:sending/accepted/rejected/uncertain',
+  `submitDate` datetime DEFAULT NULL COMMENT '提交服务商时间',
+  `providerMsgId` varchar(64) DEFAULT NULL COMMENT '服务商提交回执ID(BizId),送达回执的匹配键',
+  `rejectReason` varchar(200) DEFAULT NULL COMMENT '提交被拒原因(服务商返回码/说明)',
+  `reportStatus` varchar(20) NOT NULL DEFAULT 'pending' COMMENT '送达态:pending/delivered/undelivered/expired/unknown/unavailable',
+  `reportCode` varchar(64) DEFAULT NULL COMMENT '运营商原始状态码(排障用)',
+  `reportDate` datetime DEFAULT NULL COMMENT '送达回执到达时间',
+  `retryCount` tinyint(3) unsigned NOT NULL DEFAULT '0' COMMENT '人工重发次数',
+  `operator` varchar(40) NOT NULL DEFAULT '' COMMENT '发送操作员',
+  `createDate` datetime NOT NULL,
+  `modifyDate` datetime DEFAULT NULL,
+  `isDeleted` smallint(1) unsigned zerofill NOT NULL DEFAULT '0',
+  PRIMARY KEY (`idNotice`) USING BTREE,
+  UNIQUE KEY `uk_fee_notice_round` (`idRoom`,`noticeType`,`anchorDate`) USING BTREE,
+  UNIQUE KEY `uk_fee_notice_msg` (`providerMsgId`) USING BTREE,
+  KEY `idx_fee_notice_room` (`idRoom`,`submitStatus`,`submitDate`) USING BTREE,
+  KEY `idx_fee_notice_report` (`reportStatus`,`submitDate`) USING BTREE,
+  KEY `idx_fee_notice_send` (`phone`,`submitDate`) USING BTREE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 ROW_FORMAT=DYNAMIC COMMENT='管理费欠费短信发送台账';
+
+-- ----------------------------
+-- Table structure for sms_config
+-- 短信提醒设置(20261213 新增):平台库 gm_data_000 下的**单行表**(与 receipt_config 同库同风格),
+-- 一客户一台服务器时就是这一行;同机多租户将来再加 dataBase 列按库取(见方案 7.4 节),
+-- accessKeySecret 存 AES-256-GCM 密文(iv:tag:cipher base64),主密钥在服务器环境变量 SMS_CONFIG_SECRET,
+-- 查口只回掩码、永不回显明文;reportToken 由系统生成(页面只读 + 重置),不给人手填,
+-- 结构唯一事实来源与 lib/smsConfig.js 的 CREATE_TABLE_SQL、scripts/add-sms-config-table.js 逐字一致,
+-- ----------------------------
+DROP TABLE IF EXISTS `sms_config`;
+CREATE TABLE `sms_config` (
+  `idConfig` tinyint NOT NULL DEFAULT 1 COMMENT '固定 1，单行表',
+  `enabled` tinyint NOT NULL DEFAULT 0 COMMENT '总开关',
+  `provider` varchar(20) NOT NULL DEFAULT 'aliyun',
+  `accessKeyId` varchar(80) NOT NULL DEFAULT '' COMMENT 'AK ID，非敏感，可明文',
+  `accessKeySecret` varchar(500) NOT NULL DEFAULT '' COMMENT 'AES-256-GCM 密文(iv:tag:cipher base64)',
+  `signName` varchar(40) NOT NULL DEFAULT '',
+  `shortName` varchar(40) NOT NULL DEFAULT '' COMMENT '模板 ${park} 取值',
+  `templateBefore` varchar(40) NOT NULL DEFAULT '',
+  `templateAfter` varchar(40) NOT NULL DEFAULT '',
+  `contactPhone` varchar(20) NOT NULL DEFAULT '',
+  `dailyMax` int NOT NULL DEFAULT 500,
+  `unitPrice` decimal(6,4) NOT NULL DEFAULT 0.0450,
+  `sendWindowStart` varchar(5) NOT NULL DEFAULT '09:00',
+  `sendWindowEnd` varchar(5) NOT NULL DEFAULT '20:00',
+  `minIntervalHours` int NOT NULL DEFAULT 24,
+  `retryMax` int NOT NULL DEFAULT 3,
+  `reportToken` varchar(64) NOT NULL DEFAULT '' COMMENT '系统生成，不手填',
+  `operator` varchar(40) DEFAULT '',
+  `createDate` datetime DEFAULT NULL,
+  `modifyDate` datetime DEFAULT NULL,
+  PRIMARY KEY (`idConfig`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='短信提醒设置(单行)';
+
+-- ----------------------------
+-- Records of sms_config
+-- ----------------------------
+-- 默认行只保证“单行表有那一行”:enabled=0 + 各字段留空 → channelReady=false,配置页据此提示还缺哪几项,
+-- 避免“看起来配好了其实发不出去”;具体 AK/签名/模板由园方在「短信提醒设置」页 105109 自行填写 20261213 新增,
+INSERT INTO `sms_config` VALUES (1, 0, 'aliyun', '', '', '', '', '', '', '', 500, 0.0450, '09:00', '20:00', 24, 3, '', '', '2026-12-13 00:00:00', '2026-12-13 00:00:00');
 
 -- ----------------------------
 -- Table structure for reserve

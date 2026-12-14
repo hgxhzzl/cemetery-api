@@ -58,6 +58,17 @@ const roomQueryStatsRoutes = require('./roomQuery/query');
 // 管理期限路径
 const managementPeriodRoutes = require('./managementPeriod/query');
 const managementPeriodSaveRoutes = require('./managementPeriod/save');
+// 欠费短信提醒(独立菜单 105108):名单/统计/发送/回执四段,
+// 回执 /api/sms-report 是运营商回调、不带 token,故走 loginOnly + 路由内 token/IP 校验 20261213 新增,
+const feeNoticeListRoutes = require('./feeNotice/list');
+const feeNoticeSummaryRoutes = require('./feeNotice/summary');
+const feeNoticeSendRoutes = require('./feeNotice/send');
+const feeNoticeReportRoutes = require('./feeNotice/report');
+// 短信提醒设置(独立菜单 105109):通道参数入库、各园自行维护 20261213 新增,
+const smsConfigQueryRoutes = require('./smsConfig/query');
+const smsConfigSaveRoutes = require('./smsConfig/save');
+const smsConfigTestRoutes = require('./smsConfig/test');
+const smsConfigResetTokenRoutes = require('./smsConfig/resetToken');
 // 首页路径
 const dashboardQueryROutes = require('./dashboard/query');
 // 下葬取数路径(墓区下葬登记页 103103 已于三轮下线,仅保留详情聚合取数),
@@ -434,7 +445,7 @@ const ROUTES = [
   {
     path: '/api/managementPeriod-save',
     router: managementPeriodSaveRoutes,
-    note: '管理期限修改(功能级权限)',
+    note: '管理期修改(功能级权限)',
     guards: [{ at: '/update', functionPower: { menu: 'managementPeriod', action: 'modify' }, ownership: ownRoomScope }],
   },
   {
@@ -442,6 +453,74 @@ const ROUTES = [
     router: managementPeriodRoutes,
     note: '管理期限查询',
     guards: [{ at: '', menu: 'managementPeriod' }],
+  },
+
+  // ==================== 欠费短信提醒(菜单 105108) ====================
+  // 纯取数(名单/统计)只读,按菜单 useMenu 收口;
+  // 发送是唯一会产生外部费用与不可撤销副作用的动作(短信一经提交无法撤回),故按功能级权限
+  // feeNotice.send 收口——开通菜单不等于有群发按钮,避免“只读岗”误发 20261213 新增,
+  {
+    path: '/api/feeNotice-list',
+    router: feeNoticeListRoutes,
+    note: '欠费短信名单取数',
+    guards: [{ at: '', menu: 'feeNotice' }],
+  },
+  {
+    path: '/api/feeNotice-summary',
+    router: feeNoticeSummaryRoutes,
+    note: '欠费短信名单统计(含通道就绪状态)',
+    guards: [{ at: '', menu: 'feeNotice' }],
+  },
+  {
+    path: '/api/feeNotice-send',
+    router: feeNoticeSendRoutes,
+    note: '欠费短信发送(功能级权限)',
+    guards: [{ at: '', functionPower: { menu: 'feeNotice', fn: 'feeNotice', action: 'send' } }],
+  },
+  {
+    // 运营商回执推送口:调用方是阿里云 / 自建网关,不可能携带本系统 JWT,天然只能 loginOnly;
+    // 真正的鉴权在路由内部(每租户独立的 reportToken 等值校验 + 可选 IP 白名单),
+    // 故这里必须显式声明豁免理由,让注册表体检认得它不是漏写守卫 20261213 新增,
+    path: '/api/sms-report',
+    router: feeNoticeReportRoutes,
+    note: '短信回执回调(免登录;路由内 token + IP 双重校验)',
+    loginOnlyWrites: '运营商回执推送不带 JWT,鉴权由路由内的每租户 reportToken 与 IP 白名单承担',
+    guards: [
+      {
+        at: '',
+        loginOnly: true,
+        reason: '第三方回执推送无法携带本系统 token,等价性校验在路由内完成(sms-report/:dataBase)',
+      },
+    ],
+  },
+
+  // ==================== 短信提醒设置(菜单 105109) ====================
+  // 读(含脱敏后的现网配置)按菜单放行,便于普通操作员确认“签名/模板有没有配好”;
+  // 写动作会改动通道凭证与回执 token(改错等于把全园提醒发到错号码/被别人顶替回执),
+  // 统一按功能级权限 smsConfig.setting 收口,只给园区负责人 20261213 新增,
+  {
+    path: '/api/smsConfig-query',
+    router: smsConfigQueryRoutes,
+    note: '短信通道配置取数(密钥脱敏)',
+    guards: [{ at: '', menu: 'smsConfig' }],
+  },
+  {
+    path: '/api/smsConfig-save',
+    router: smsConfigSaveRoutes,
+    note: '短信通道配置保存(功能级权限)',
+    guards: [{ at: '', functionPower: { menu: 'smsConfig', fn: 'smsConfig', action: 'setting' } }],
+  },
+  {
+    path: '/api/smsConfig-test',
+    router: smsConfigTestRoutes,
+    note: '短信通道连通性测试(功能级权限)',
+    guards: [{ at: '', functionPower: { menu: 'smsConfig', fn: 'smsConfig', action: 'setting' } }],
+  },
+  {
+    path: '/api/smsConfig-resetToken',
+    router: smsConfigResetTokenRoutes,
+    note: '重生成回执 token(功能级权限)',
+    guards: [{ at: '', functionPower: { menu: 'smsConfig', fn: 'smsConfig', action: 'setting' } }],
   },
 
   // ==================== 下葬取数(供墓位业务详情聚合与下葬查询页) ====================
