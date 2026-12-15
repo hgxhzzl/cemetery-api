@@ -111,7 +111,7 @@ const config = {
     operator: process.env.RESERVE_EXPIRE_OPERATOR || '系统自动清理',
   },
   // 短信通道(20261213 新增):本块只是 lib/smsConfig.js 的**首次初始化种子**。
-  // 标“随租户”的 15 项真正存于 gm_data_000.sms_config(配置页 105109 由各园自行维护),
+  // 标“随租户”的 15 项真正存于 gm_data_000.sms_config(配置页 102107 由各园自行维护),
   // 表里无记录/该字段为空时才回落这里的同名项;禁止业务代码直接读 process.env.SMS_*,
   // 只能经 getSmsConfig(dataBase) 取值——两处读同一件事必然分叉。
   // 整机项(endpoint/regionId/apiVersion/timeoutMs/batchSize/dryRun/reportTimeoutHours/reportDailyCron)
@@ -134,6 +134,10 @@ const config = {
     sendWindow: process.env.SMS_SEND_WINDOW || '09:00-20:00',
     minIntervalHours: toNumber(process.env.SMS_MIN_INTERVAL_HOURS, 24),
     retryMax: toNumber(process.env.SMS_RETRY_MAX, 3),
+    // 欠费提醒窗口天数(20261214 新增):原先写死在 lib/feeNotice.js 的 30 天,
+    // 现由配置页决定;env 只作首次初始化种子
+    noticeBeforeDays: toNumber(process.env.SMS_NOTICE_BEFORE_DAYS, 30),
+    noticeAfterDays: toNumber(process.env.SMS_NOTICE_AFTER_DAYS, 30),
     reportToken: process.env.SMS_REPORT_TOKEN || '',
     // 整机项
     reportIpWhitelist: String(process.env.SMS_REPORT_IP_WHITELIST || '')

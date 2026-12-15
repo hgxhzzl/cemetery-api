@@ -171,3 +171,33 @@ test('feeNotice: idRoom 入参去重并把非法值挡在 SQL 之外', () => {
   // 拼接型注入/非数值一律抛错,而不是静默丢弃(静默丢弃会让“全选发送”少数几条而无人发现)
   assert.throws(() => feeNotice.assertIdRooms(['1 or 1=1']));
 });
+
+// 窗口天数从写死 30 改为可配(20261214):这里钉住三件事——默认值不变、自定义生效、
+// 名单与发送前复核同源(两处天数不一致会出现“名单能勾、发送时被判已续缴”)
+test('feeNotice: 窗口天数可配,默认仍为 30 天', () => {
+  const byDefault = feeNotice.buildCandidateSql('gm_data_001', { noticeWindow: 'all' });
+  assert.match(byDefault.sql, /date_add\(curdate\(\), interval 30 day\)/);
+  assert.match(byDefault.sql, /date_sub\(curdate\(\), interval 30 day\)/);
+
+  const custom = feeNotice.buildCandidateSql('gm_data_001', { noticeWindow: 'all', beforeDays: 60, afterDays: 15 });
+  assert.match(custom.sql, /date_add\(curdate\(\), interval 60 day\)/);
+  assert.match(custom.sql, /date_sub\(curdate\(\), interval 15 day\)/);
+
+  const send = feeNotice.buildRoomForSendSql('gm_data_001', { beforeDays: 60, afterDays: 15 });
+  assert.match(send, /interval 60 day/);
+  assert.match(send, /interval 15 day/);
+});
+
+test('feeNotice: 天数归一拒绝非整数与越界值(归一后的值会直接拼进 SQL)', () => {
+  assert.strictEqual(feeNotice.normalizeNoticeDays('45'), 45);
+  assert.strictEqual(feeNotice.normalizeNoticeDays(1), 1);
+  assert.strictEqual(feeNotice.normalizeNoticeDays(180), 180);
+  assert.strictEqual(feeNotice.normalizeNoticeDays(0), 30);
+  assert.strictEqual(feeNotice.normalizeNoticeDays(181), 30);
+  assert.strictEqual(feeNotice.normalizeNoticeDays(-5), 30);
+  assert.strictEqual(feeNotice.normalizeNoticeDays(''), 30);
+  assert.strictEqual(feeNotice.normalizeNoticeDays(null), 30);
+  assert.strictEqual(feeNotice.normalizeNoticeDays('1 or 1=1'), 30);
+  // 调用方显式给兜底时按兜底走
+  assert.strictEqual(feeNotice.normalizeNoticeDays(null, 7), 7);
+});

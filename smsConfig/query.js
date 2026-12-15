@@ -32,6 +32,10 @@ router.get('/query', async (req, res) => {
         sendWindowEnd: conf.sendWindowEnd,
         minIntervalHours: conf.minIntervalHours,
         retryMax: conf.retryMax,
+        // 欠费提醒窗口天数(20261214 新增):原先在 lib/feeNotice.js 里写死 30 天,
+        // 现在由园方在「发送控制」段自行调整;前端筛选文案与表格轮次列按这两个值渲染
+        noticeBeforeDays: conf.noticeBeforeDays,
+        noticeAfterDays: conf.noticeAfterDays,
         reportToken: conf.reportToken,
         // 园方拿这串去阿里云控制台粘贴,不手拼、不抄错
         reportUrl: smsConfig.buildReportUrl(dataBase, conf.reportToken, req),

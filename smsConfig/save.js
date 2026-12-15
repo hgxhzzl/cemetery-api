@@ -58,6 +58,9 @@ function normalize(body) {
     sendWindowEnd: text(body.sendWindowEnd) || '20:00',
     minIntervalHours: toInt(body.minIntervalHours, 24),
     retryMax: toInt(body.retryMax, 3),
+    // 欠费提醒的窗口天数(20261214 新增):1–180,与 lib/feeNotice.js 的 NOTICE_DAYS_MIN/MAX 同范围
+    noticeBeforeDays: toInt(body.noticeBeforeDays, 30),
+    noticeAfterDays: toInt(body.noticeAfterDays, 30),
   };
 
   if (values.signName && (values.signName.length < 2 || values.signName.length > 12)) {
@@ -94,6 +97,16 @@ function normalize(body) {
   if (values.retryMax < 0 || values.retryMax > 10) {
     errors.push({ field: 'retryMax', message: '重发上限需在 0–10 次之间' });
   }
+  // 上限 180 不是随便取的:再大等于把整园纳入名单,一次发送就会撞日上限被截断,
+  // 而且“提前半年通知”与欠费催缴的本意也不符
+  [
+    ['noticeBeforeDays', '到期前提醒天数'],
+    ['noticeAfterDays', '逾期催缴天数'],
+  ].forEach(([field, label]) => {
+    if (values[field] < 1 || values[field] > 180) {
+      errors.push({ field, message: `${label}需在 1–180 天之间` });
+    }
+  });
 
   return { values, errors };
 }
@@ -160,9 +173,10 @@ router.post('/save', async (req, res) => {
   const sql = `insert into ${smsConfig.PLATFORM_DATABASE}.sms_config
       (idConfig, enabled, provider, accessKeyId, accessKeySecret, signName,
        templateBefore, templateAfter, contactPhone, dailyMax, unitPrice,
-       sendWindowStart, sendWindowEnd, minIntervalHours, retryMax, reportToken, operator,
+       sendWindowStart, sendWindowEnd, minIntervalHours, retryMax,
+       noticeBeforeDays, noticeAfterDays, reportToken, operator,
        createDate, modifyDate)
-    values (1, ?, 'aliyun', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now(), now())
+    values (1, ?, 'aliyun', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now(), now())
     on duplicate key update
       enabled = values(enabled),
       provider = values(provider),
@@ -178,6 +192,8 @@ router.post('/save', async (req, res) => {
       sendWindowEnd = values(sendWindowEnd),
       minIntervalHours = values(minIntervalHours),
       retryMax = values(retryMax),
+      noticeBeforeDays = values(noticeBeforeDays),
+      noticeAfterDays = values(noticeAfterDays),
       operator = values(operator),
       modifyDate = now()`;
 
@@ -198,6 +214,8 @@ router.post('/save', async (req, res) => {
       values.sendWindowEnd,
       values.minIntervalHours,
       values.retryMax,
+      values.noticeBeforeDays,
+      values.noticeAfterDays,
       reportToken,
       operator,
     ]);

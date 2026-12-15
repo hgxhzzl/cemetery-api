@@ -36,26 +36,6 @@ function formatDay(value) {
   return `${matched[1]}-${matched[2].padStart(2, '0')}-${matched[3].padStart(2, '0')}`;
 }
 
-// 模板变量 {4}:receipt_config.phone 按区域匹配 → 兜底配置页 contactPhone
-// (park 表只有 idPark/park/region,没有电话列;receipt_config 恰好有 phone + region,直接复用)
-async function resolveContactPhone(dataBase, region, fallback) {
-  const key = text(region);
-  if (!key) {
-    return fallback;
-  }
-  try {
-    const rows = await pool.query(
-      `select phone from ${dataBase}.receipt_config where region = ? limit 1`,
-      [key],
-    );
-    const phone = rows && rows.length > 0 ? text(rows[0].phone) : '';
-    return phone || fallback;
-  } catch (error) {
-    // 收据配置缺表/查不到都不该阻断发送,用配置页的兜底号码
-    return fallback;
-  }
-}
-
 // POST /api/feeNotice-send/send { idRooms: [] }
 router.post('/send', async (req, res) => {
   const dataBase = req.data.dataBase;
@@ -129,7 +109,9 @@ router.post('/send', async (req, res) => {
       }
 
       try {
-        const rows = await pool.query(feeNotice.buildRoomForSendSql(dataBase), [idRoom]);
+        // 反查也用配置里的窗口天数(20261214 新增):与名单同一套口径,
+        // 否则园方把天数调到 60 后,名单里能勾的行到这里会被当成已续缴
+        const rows = await pool.query(feeNotice.buildRoomForSendSql(dataBase, conf), [idRoom]);
         const room = rows && rows.length > 0 ? rows[0] : null;
         if (!room) {
           skip(idRoom, '墓位已失效');
@@ -198,20 +180,18 @@ router.post('/send', async (req, res) => {
           continue;
         }
 
-        const tel = await resolveContactPhone(dataBase, room.region, conf.contactPhone);
+        // 模板变量名必须与报备模板逐字一致(当前为 room / date 两个)
+        // 20261214 调整:去掉 park 与 tel——① park 与 room 重复(room 已拼上区域+园区+编号,
+        // 开头又有短信签名表明发送方),报备模板删掉该变量后这里必须同步删;
+        // ② tel 是 11 位手机号,属运营商判定的“引流信息”,是上一版 CONTENT_KEYWORD 拦截的直接诱因,
+        // 模板去掉后这里一并删除,连同只为取它而存在的 resolveContactPhone(每条一次查库)
         const submitResult = await sms.submit({
           phone,
           templateCode,
           conf,
-          // 模板变量名必须与报备模板逐字一致(park/room/date/tel)
           params: {
-            // ${park} 取该墓位自己的园区名(20261214 调整):一个部署下常有多园区(南山/佑福、南山/佑禄),
-            // 原先取配置页的固定简称,会让全园短信都自称同一个名字;room.park 为 NOT NULL,
-            // 后两级只是防脏数据兜底,不依赖已废弃的 shortName
-            park: text(room.park) || text(room.region) || '本园',
             room: `${text(room.region)}${text(room.park)}${text(room.xyNumber)}`,
             date: formatDay(room.endDate),
-            tel,
           },
         });
 

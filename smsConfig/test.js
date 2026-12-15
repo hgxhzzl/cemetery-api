@@ -97,11 +97,11 @@ router.post('/test', async (req, res) => {
     templateCode: templateCode || 'SMS_TEST',
     conf,
     params: {
-      // 测试发送没有具体墓位,${park} 用占位文案;真实发送取 room.park(20261214 调整)
-      park: '本园',
+      // 变量与报备模板逐字一致(当前 room / date 两个,20261214 去掉 park / tel):
+      // 测试发送没有具体墓位,${room} 用占位文案;${date} 按当前配置的提前天数算,
+      // 这样测试短信里的日期与真实催缴短信同一口径(天数改了测试短信也跟着变)
       room: '测试园区测试区A-01',
-      date: formatDay(30),
-      tel: conf.contactPhone || phone,
+      date: formatDay(Number(conf.noticeBeforeDays) || 30),
     },
   });
 

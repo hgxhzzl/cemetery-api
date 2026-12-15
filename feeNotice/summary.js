@@ -24,16 +24,17 @@ const SUMMARY_COLUMNS = [
 // GET /api/feeNotice-summary/summary?noticeWindow=before30
 router.get('/summary', async (req, res) => {
   const dataBase = req.data.dataBase;
-  const options = {
-    noticeWindow: feeNotice.resolveWindow(req.query.noticeWindow),
-    region: rbac.buildRegionCondition(req, 'r.region'),
-  };
   try {
-    // 通道状态与名单统计并发:前者读平台库单行,后者扫租户库,互不依赖
-    const [statements, conf] = await Promise.all([
-      Promise.resolve(feeNotice.buildSummaryStatements(dataBase, options)),
-      smsConfig.getSmsConfig(dataBase),
-    ]);
+    // 配置必须先于统计拿到(20261214 调整):统计内层的窗口天数来自 sms_config,
+    // 原先两件事并发,导致统计只能写死 30 天、与名单口径分叉。getSmsConfig 有 30s 进程内缓存,这里不会多打库
+    const conf = await smsConfig.getSmsConfig(dataBase);
+    const options = {
+      noticeWindow: feeNotice.resolveWindow(req.query.noticeWindow),
+      beforeDays: conf.noticeBeforeDays,
+      afterDays: conf.noticeAfterDays,
+      region: rbac.buildRegionCondition(req, 'r.region'),
+    };
+    const statements = feeNotice.buildSummaryStatements(dataBase, options);
     const counts = await public.queryAggregate(pool.query, {
       database: dataBase,
       sql: statements.sql,
@@ -53,7 +54,11 @@ router.get('/summary', async (req, res) => {
         afterReady: conf.afterReady,
         reportReady: conf.reportReady,
         dryRun: conf.dryRun,
-        // 缺失项供页面直接列出“缺:签名、模板(后 30 天)”,不让园方对着一个开关猜
+        // 窗口天数回给前端(20261214 新增):「到期前 N 天」「逾期 N 天内」的文案与筛选项
+        // 必须跟着配置走,否则园方把天数改成 60、页面还写 30
+        beforeDays: conf.noticeBeforeDays,
+        afterDays: conf.noticeAfterDays,
+        // 缺失项供页面直接列出“缺:签名、短信模板”,不让园方对着一个开关猜
         missing: conf.missing,
         unitPrice: conf.unitPrice,
         dailyMax: conf.dailyMax,

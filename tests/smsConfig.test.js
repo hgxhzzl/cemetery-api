@@ -92,6 +92,10 @@ test('sms: 回执状态码只认 err_code,DELIVRD/UNDELIV/EXPIRED 之外的都�
   assert.strictEqual(sms.mapReportStatus('EXPIRED'), 'expired');
   assert.strictEqual(sms.mapReportStatus('REJECTD'), 'unknown');
   assert.strictEqual(sms.mapReportStatus(''), 'unknown');
+  // 20261214 补:QuerySendDetails 的拼写比推送多一个 E,只精确匹配会把已送达判成未知
+  assert.strictEqual(sms.mapReportStatus('DELIVERED'), 'delivered');
+  assert.strictEqual(sms.mapReportStatus('UNDELIVERED'), 'undelivered');
+  assert.strictEqual(sms.mapReportStatus('delivered'), 'delivered', '大小写不敏感');
 });
 
 test('sms: 回执报文兼容单对象/数组/JSON 字符串三种形态,缺 biz_id 的条目丢弃', () => {

@@ -8,6 +8,7 @@ const pool = require('../database');
 const public = require('../public');
 const rbac = require('../rbac');
 const feeNotice = require('../lib/feeNotice');
+const smsConfig = require('../lib/smsConfig');
 
 module.exports = router;
 
@@ -19,8 +20,19 @@ router.get('/list', async (req, res) => {
   // 前端传 1/true 都认,其余一律按关(默认关:已提醒行也列出来并置灰,操作员能确认“上周已经发过”)
   const onlyUnnotified = ['1', 'true', 'yes'].includes(String(req.query.onlyUnnotified || '').toLowerCase());
 
+  // 窗口天数取当前配置(20261214 新增):名单与顶部统计、发送前复核必须同一套天数,
+  // 否则会出现“列表里有 60 天内到期的行、发送时被当成已续缴跳过”
+  let conf;
+  try {
+    conf = await smsConfig.getSmsConfig(dataBase);
+  } catch (error) {
+    return public.handleQueryError(res, error);
+  }
+
   const options = {
     noticeWindow: feeNotice.resolveWindow(req.query.noticeWindow),
+    beforeDays: conf.noticeBeforeDays,
+    afterDays: conf.noticeAfterDays,
     region: rbac.buildRegionCondition(req, 'r.region'),
     keyword: String(req.query.keyword || '').trim(),
     onlyUnnotified,
