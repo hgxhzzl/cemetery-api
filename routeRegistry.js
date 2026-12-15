@@ -64,7 +64,7 @@ const feeNoticeListRoutes = require('./feeNotice/list');
 const feeNoticeSummaryRoutes = require('./feeNotice/summary');
 const feeNoticeSendRoutes = require('./feeNotice/send');
 const feeNoticeReportRoutes = require('./feeNotice/report');
-// 短信提醒设置(独立菜单 105109):通道参数入库、各园自行维护 20261213 新增,
+// 短信提醒设置(独立菜单 102107,20261215 从查询统计 105100 迁入基础设置 102100):通道参数入库、各园自行维护 20261213 新增,
 const smsConfigQueryRoutes = require('./smsConfig/query');
 const smsConfigSaveRoutes = require('./smsConfig/save');
 const smsConfigTestRoutes = require('./smsConfig/test');
@@ -494,7 +494,7 @@ const ROUTES = [
     ],
   },
 
-  // ==================== 短信提醒设置(菜单 105109) ====================
+  // ==================== 短信提醒设置(菜单 102107) ====================
   // 读(含脱敏后的现网配置)按菜单放行,便于普通操作员确认“签名/模板有没有配好”;
   // 写动作会改动通道凭证与回执 token(改错等于把全园提醒发到错号码/被别人顶替回执),
   // 统一按功能级权限 smsConfig.setting 收口,只给园区负责人 20261213 新增,

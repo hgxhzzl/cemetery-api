@@ -38,6 +38,7 @@ MYSQL_DATABASE=gm_data_000
 |------|------|------|
 | `SMS_CONFIG_SECRET` | 加解密 `sms_config.accessKeySecret` 的 AES-256-GCM 主密钥（32 字节 hex，每机不同、不进 git、**必须进备份清单**） | 缺失时通道配置页提示“密钥解密失败，请重填 AK”，启动体检记一条告警 |
 | `SMS_DRY_RUN` | 演练模式：true 时走完整抢台账/回写/回执模拟但不真发 | 缺省 false；误开会被当成“发了但客户没收到”，验收后务必改回 false |
+| `SMS_NOTICE_BEFORE_DAYS` / `SMS_NOTICE_AFTER_DAYS` | 欠费提醒窗口天数的**首次初始化种子**（20261214 入列，1–180）；生效值取 `sms_config` 两列，在「短信设置」页调 | 30 / 30；超范围归一为 30 |
 | `SMS_BATCH_SIZE` / `SMS_TIMEOUT_MS` | 单批提交条数上限 / 单次通道超时（超时记 `uncertain`，不重发） | 200 / 10000 |
 | `SMS_PROVIDER` / `SMS_ENDPOINT` / `SMS_REGION_ID` / `SMS_API_VERSION` | 通道接入点（阿里云短信 OpenAPI） | 一般不用改 |
 | `SMS_PUBLIC_BASE_URL` | 回执地址对外基址，为空时按 `X-Forwarded-Proto/Host` 推导 | 反代后面必须配好这两个头，否则给园方的是内网 http 地址 |
@@ -60,13 +61,34 @@ npm run db:init:mysql
 
 ## 数据库迁移
 
-历史迁移脚本（登录态表 login_session、字段/权限/菜单修补等）均已在线上执行完毕并合入 [gm_data_000.sql](gm_data_000.sql)，scripts/ 下不再保留一次性迁移脚本。**新部署只需导入 [gm_data_000.sql](gm_data_000.sql) 即可获得完整最新结构**，无需执行额外迁移。20261130 补清：下列小节涉及的一次性脚本（add-power-config、rename-* 系列、offline-reserve-menu、remove-* 系列、migrate-power-config、drop-power-action-columns）已于线上执行完毕后删除，小节保留等价 SQL 与行为说明备查；历史小节中出现的 `npm run db:*` 命令仅作当时操作步骤记录，现已不可执行。20261214 再补清：下两节涉及的 `add-fee-notice-table` / `add-sms-config-table` / `add-fee-notice-menu` / `rename-period-change-dates` 四个脚本也已于线上执行并逐库核验完毕后删除，`package.json` 里对应的 `db:fee-notice-*` / `db:sms-config-table` / `db:rename-period-change*` 命令位一并回收。
+历史迁移脚本（登录态表 login_session、字段/权限/菜单修补等）均已在线上执行完毕并合入 [gm_data_000.sql](gm_data_000.sql)，scripts/ 下不再保留一次性迁移脚本。**新部署只需导入 [gm_data_000.sql](gm_data_000.sql) 即可获得完整最新结构**，无需执行额外迁移。20261130 补清：下列小节涉及的一次性脚本（add-power-config、rename-* 系列、offline-reserve-menu、remove-* 系列、migrate-power-config、drop-power-action-columns）已于线上执行完毕后删除，小节保留等价 SQL 与行为说明备查；历史小节中出现的 `npm run db:*` 命令仅作当时操作步骤记录，现已不可执行。20261214 再补清：下两节涉及的 `add-fee-notice-table` / `add-sms-config-table` / `add-fee-notice-menu` / `rename-period-change-dates` 四个脚本也已于线上执行并逐库核验完毕后删除，`package.json` 里对应的 `db:fee-notice-*` / `db:sms-config-table` / `db:rename-period-change*` 命令位一并回收。20261215 再补清：`move-sms-config-menu` 已于线上执行（现网 `menu.smsConfig` 已是 `102107` / `parent_id=102100`，三张全局表里 `105109` 无残留）并删除，`db:move-sms-config-menu` 命令位一并回收。
 
 后续如引入新的模板库结构变更，再按需新增幂等迁移脚本。（20261204 的菜单迁移曾为此临时新增 `scripts/move-management-period-menu.js`，已于本地与线上执行完毕后按上述约定删除。）
 
+### 20261215：短信提醒设置菜单换挂基础设置（已执行完毕）
+
+「短信提醒设置」从「查询统计」（105100）的子菜单改挂到「基础设置」（102100）下，菜单 id 同步从 `105109` 改为 `102107`。
+
+**为什么连 id 一起改**：侧边栏（`menu.js`）按 `parent_id` 建树、行按 `id` 升序下发；而账户权限页（`accountPower`）与操作员权限页（`operatorPower`）下发的是扁平行、按 `idMenu` 升序渲染，页面只按 `level` 缩进、不按父链分组。只改 `parent_id` 不改 id，这行在权限页里仍会显示在「查询统计」段的末尾。前端与接口一律按菜单 `name`（`smsConfig`）取权限，换 id 不影响功能。
+
+当时的幂等脚本 `scripts/move-sms-config-menu.js` 已在事务内做完下列四件事并按本节开头的约定删除（现网核验：`menu.smsConfig` = `102107` / `parent_id=102100`，`account_power` 2 行、`operator_power` 1 行均已指向 `102107`，`105109` 无残留）：
+
+1. `menu`：`id` `105109` → `102107`，`parent_id` `105100` → `102100`；迁移前先校验 `102107` 在 `menu` / `account_power` / `operator_power` 均为空闲号，占用则中止不覆盖。
+2. `account_power.idMenu`、`operator_power.idMenu`：`105109` → `102107`（授权位不变）。
+3. 补父级授权：只授了子菜单（`102107` `useMenu=1`）却没授父级「基础设置」（`102100`）的账户/操作员，补上父级 `useMenu=1`（缺行则插入）——`menu.js` 建树时父节点不在授权结果集里，整项菜单会直接消失。
+4. 不涉及后端重启（菜单每次请求实时查库），已打开的前端页面刷新即可。
+
+等价口径的随时可复核事实来源：`gm_data_000.sql` 种子里的 `menu` / `account_power` / `operator_power` 三行已是换挂后的 `102107`，新部署直接导入即可；存量库若缺行，按种子 INSERT 补（`operator_power.idOperator` 要换成该库真实存在的管理员编号），父级 `102100` 的 `useMenu=1` 必须同时到位，否则菜单建树时整项不挂入。
+
+### 20261214：欠费提醒窗口天数入列与短信模板变量精简（无迁移）
+
+- **窗口天数可配**：`sms_config` 新增 `noticeBeforeDays` / `noticeAfterDays`（默认 30，范围 1–180）。这两个值原先写死在 `lib/feeNotice.js` 的两处 SQL 里，而各园的提前量与催缴时长并不相同（续费要报批的园希望提前 60 天，不想反复打扰的园逾期 15 天就收手）。名单、顶部统计、发送前反查三处必须同一源取数，否则会出现“名单里能勾、发送时被当成已续缴”。**存量库无需手工加列**——`lib/smsConfig.js` 的 `ensureColumns()` 在启动期按 `information_schema` 幂等 `add column`（`CREATE TABLE IF NOT EXISTS` 对已存在的表什么都不做，而保存语句会显式引用新列）。轮次代号 `before30/after30` 不改名：它已落进 `fee_notice.noticeType` 并参与唯一键，跟着天数改名会让存量台账的幂等键失配、对同一客户重复催缴；天数只体现在文案层。
+- **模板变量精简为 `room` / `date` 两个**（去掉 `park` 与 `tel`）：`park` 与 `room` 重复（`room` 已拼上区域+园区+编号，开头又有短信签名表明发送方），`tel` 是 11 位手机号、属运营商判定的“引流信息”。报备模板与代码必须逐字一致，模板侧删变量后代码同步删（连同只为取 `tel` 而存在的 `resolveContactPhone` 每次一条查库）。
+- **回执状态归一修正**：同一语义在两处拼写不同（状态推送给 `DELIVRD`/`UNDELIV`，`QuerySendDetails` 给 `DELIVERED`/`UNDELIVERED`），`mapReportStatus` 改为大写后前缀匹配，只精确匹配前者会把“已送达”判成 `unknown`；且不再凭 `Status=3` 判失败（实测同一条已送达记录 `Status` 也是 3），无 `ErrCode` 时不落终态、等下一轮或超时到 `unknown` —— 把已送达标成未送达会让操作员重复打电话/重发，代价比停在 pending 大。
+
 ### 20261213：欠费短信提醒 + 短信提醒设置（存量库需执行一次）
 
-新增两个菜单，均挂在「查询统计」（105100）末尾：**105108 欠费短信提醒**（`menu.name = 'feeNotice'`，功能模板 `{"feeNotice":["send"]}`）、**105109 短信提醒设置**（`menu.name = 'smsConfig'`，功能模板 `{"smsConfig":["setting"]}`）。前者的 `account_power` 只勾 `useMenu`（只读列表页），**发送动作由功能级 `send` 单独授予催缴岗**——能看名单的人不必能群发；后者与 `receiptConfig` / `cardColor` 同一口径（存量授权位全 0），保存动作由功能级 `setting` 承担，能看 AK 的人不必能群发。
+新增两个菜单，均挂在「查询统计」（105100）末尾：**105108 欠费短信提醒**（`menu.name = 'feeNotice'`，功能模板 `{"feeNotice":["send"]}`）、**105109 短信提醒设置**（`menu.name = 'smsConfig'`，功能模板 `{"smsConfig":["setting"]}`；该项已于 20261215 迁入基础设置 102100 并改 id 为 `102107`，见上节）。前者的 `account_power` 只勾 `useMenu`（只读列表页），**发送动作由功能级 `send` 单独授予催缴岗**——能看名单的人不必能群发；后者与 `receiptConfig` / `cardColor` 同一口径（存量授权位全 0），保存动作由功能级 `setting` 承担，能看 AK 的人不必能群发。
 
 三张新表（DDL 的唯一事实来源分别是 [lib/feeNotice.js](lib/feeNotice.js) 的 `buildCreateTableSql` 与 [lib/smsConfig.js](lib/smsConfig.js) 的 `CREATE_TABLE_SQL`，后端启动期用同一份 DDL 幂等建表，失败仅告警不阻断启动）：
 
@@ -76,7 +98,7 @@ npm run db:init:mysql
 上面三个幂等脚本（建表两个 + 菜单授权一个）已于线上执行完毕并按本节开头的约定删除，等价口径改为两条随时可复核的事实来源：
 
 - **建表**：`fee_notice` / `sms_config` 的 DDL 唯一来源是 [lib/feeNotice.js](lib/feeNotice.js) 与 [lib/smsConfig.js](lib/smsConfig.js)，后端启动期会对主库幂等建表并补 `sms_config` 默认行（漏建不会导致 500）；租户库的 `fee_notice` 由新开租户走 `CREATE TABLE ... LIKE gm_data_000.fee_notice` 带入，存量库若缺表按上述 DDL 手工执行一次即可。
-- **菜单与授权**：`menu` / `account_power` / `operator_power` 三表的新行以 [gm_data_000.sql](gm_data_000.sql) 的种子为唯一来源（105108/105109 各一行菜单 + 两行 `account_power` + 两行 `operator_power`）；存量库缺行时按种子 INSERT 手工补齐，注意 `operator_power.idOperator` 要换成该库真实存在的管理员编号（种子写的是 1000，线上存量库未必有这个编号）。
+- **菜单与授权**：`menu` / `account_power` / `operator_power` 三表的新行以 [gm_data_000.sql](gm_data_000.sql) 的种子为唯一来源（105108/102107 各一行菜单 + 两行 `account_power` + 两行 `operator_power`，后者 20261215 起在「基础设置」组）；存量库缺行时按种子 INSERT 手工补齐，注意 `operator_power.idOperator` 要换成该库真实存在的管理员编号（种子写的是 1000，线上存量库未必有这个编号）。
 
 **当时的发布顺序**（供后续同类变更参照）：先补菜单与授权行（否则前端菜单树里没有这两个入口）→ 再发后端（启动时加载 `menu.powerConfig` 功能模板，菜单行缺失会报“未纳入功能级管控”）→ 最后发前端。
 

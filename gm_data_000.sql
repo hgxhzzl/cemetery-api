@@ -84,6 +84,9 @@ INSERT INTO `account_power` VALUES ('102103', 1, 0, 0, 0, 0, 0, 0, 'menu.park', 
 INSERT INTO `account_power` VALUES ('102104', 1, 1, 1, 1, 0, 0, 1, 'menu.operator', 'gm_data_000', 2, '', 'menu.operatorDescribe');
 INSERT INTO `account_power` VALUES ('102105', 1, 0, 0, 0, 0, 0, 0, 'menu.receiptConfig', 'gm_data_000', 2, '', 'menu.receiptConfigDescribe');
 INSERT INTO `account_power` VALUES ('102106', 1, 0, 0, 0, 0, 0, 0, 'menu.cardColor', 'gm_data_000', 2, '', 'menu.cardColorDescribe');
+-- 102107 短信提醒设置 20261215 由查询统计(105100)迁入基础设置(102100):菜单 id 105109 -> 102107
+-- (菜单树与账户权限页都按 id 升序渲染,只改 parent_id 会仍排在旧组末尾),授权位保持原值(仅 useMenu)
+INSERT INTO `account_power` VALUES ('102107', 1, 0, 0, 0, 0, 0, 0, 'menu.smsConfig', 'gm_data_000', 2, '', 'menu.smsConfigDescribe');
 INSERT INTO `account_power` VALUES ('103100', 1, 0, 0, 0, 0, 0, 0, 'menu.operate', 'gm_data_000', 1, '', 'menu.operateDescribe');
 INSERT INTO `account_power` VALUES ('103101', 1, 1, 1, 1, 0, 0, 0, 'menu.gravePlotBusiness', 'gm_data_000', 2, '', 'menu.gravePlotBusinessDescribe');
 INSERT INTO `account_power` VALUES ('103107', 1, 1, 1, 0, 0, 0, 0, 'menu.room', 'gm_data_000', 2, '', 'menu.roomDescribe');
@@ -98,11 +101,10 @@ INSERT INTO `account_power` VALUES ('105105', 1, 1, 1, 1, 0, 0, 0, 'menu.transfe
 -- 管理期限维护 20261204 由墓区业务(103100)迁入查询统计(105100):菜单 id 103109 -> 105107(菜单树/权限页按 id 升序渲染,排在本组末尾;
 -- 取 105107 而非 105106:存量库的 105106 已被「墓位迁出查询」占用,105107 在种子与存量库两边都空闲),权限行随之改 idMenu,其余授权位保持原值(仅 useMenu/修改)
 INSERT INTO `account_power` VALUES ('105107', 1, 0, 1, 0, 0, 0, 0, 'menu.managementPeriod', 'gm_data_000', 2, '', 'menu.managementPeriodDescribe');
--- 105108 欠费短信提醒 / 105109 短信提醒设置 20261213 新增(功能级权限模板分别收 send / setting):
+-- 105108 欠费短信提醒 20261213 新增(功能级权限模板收 send;短信提醒设置 102107 的权限行见上「基础设置」组):
 -- 两项权限必须分开——能发短信的前台不必能看 AK,改配置通常是园区负责人,
--- 存量库执行 npm run db:fee-notice-menu 幂等补齐同样的六行,
+-- 存量库缺行时按种子 INSERT 手工补齐(注意 operator_power.idOperator 换成该库真实管理员编号),
 INSERT INTO `account_power` VALUES ('105108', 1, 0, 0, 0, 0, 0, 0, 'menu.feeNotice', 'gm_data_000', 2, '', 'menu.feeNoticeDescribe');
-INSERT INTO `account_power` VALUES ('105109', 1, 0, 0, 0, 0, 0, 0, 'menu.smsConfig', 'gm_data_000', 2, '', 'menu.smsConfigDescribe');
 
 
 -- ----------------------------
@@ -168,6 +170,9 @@ INSERT INTO `menu` VALUES ('102103', 'park', 'park', '/park/index', '', NULL, '1
 INSERT INTO `menu` VALUES ('102104', 'operator', 'operator', '/operator/index', '', NULL, '102100', '操作人员', 'Operator', '{"operator":["create","modify","delete","power"]}');
 INSERT INTO `menu` VALUES ('102105', 'receiptConfig', 'receiptConfig', '/receiptConfig/index', '', NULL, '102100', '收据配制', 'receipt Config', '{"receiptConfig":["setting"]}');
 INSERT INTO `menu` VALUES ('102106', 'cardColor', 'cardColor', '/cardColor/index', '', NULL, '102100', '卡片颜色', 'Card Colors', '{"cardColor":["setting"]}');
+-- 102107 短信提醒设置 20261215 由查询统计(105100)迁入基础设置(102100):id 105109 -> 102107,
+-- 侧边栏按 id 升序排、权限页也靠 id 顺序归组,换组必须连 id 一起换;前端按菜单 name 取权限,换 id 安全
+INSERT INTO `menu` VALUES ('102107', 'smsConfig', 'smsConfig', '/smsConfig/index', '', NULL, '102100', '短信提醒设置', 'SMS Settings', '{"smsConfig":["setting"]}');
 INSERT INTO `menu` VALUES ('103100', '/operate', 'operate', 'LAYOUT', '/operate/base', 'assignment', '0', '墓区业务', 'Cemetery Business', NULL);
 INSERT INTO `menu` VALUES ('103101', 'gravePlotBusiness', 'gravePlotBusiness', '/gravePlotBusiness/index', '', NULL, '103100', '墓位业务', 'Grave Plot Business', '{"sale":["create","modify","delete"],"buried":["create","modify","delete"],"contacts":["create","modify","delete"],"reserve":["create","modify","delete"],"adminfee":["create","modify","delete"],"certificate":["modify"],"remark":["modify"]}');
 -- 103101 的 adminfee（管理费）由卡片「管理期」入口承接：旧独立「管理费用收款」页 103108 已下线，
@@ -200,9 +205,8 @@ INSERT INTO `menu` VALUES ('105105', 'transferOutQuery', 'transferOutQuery', '/t
 -- 名称取“管理期限查询”(与其余查询页的“XX查询”命名一致,也与 i18n menu.managementPeriod 一致),原先的“管理期限维护”仅是本表旧抄写,
 INSERT INTO `menu` VALUES ('105107', 'managementPeriod', 'managementPeriod', '/managementPeriod/index', '', NULL, '105100', '管理期限查询', 'Management Period Query', '{"managementPeriod":["modify"]}');
 -- 105108 欠费短信提醒:名单/统计只读,唯一写动作是“发送”(会产生真实短信费用且不可撤销),
--- 故功能级模板只收 send;105109 短信提醒设置是配置类单表单整体保存,动作键沿用 setting 20261213 新增,
+-- 故功能级模板只收 send 20261213 新增(短信提醒设置 102107 见「基础设置」组)
 INSERT INTO `menu` VALUES ('105108', 'feeNotice', 'feeNotice', '/feeNotice/index', '', NULL, '105100', '欠费短信提醒', 'Fee Notice', '{"feeNotice":["send"]}');
-INSERT INTO `menu` VALUES ('105109', 'smsConfig', 'smsConfig', '/smsConfig/index', '', NULL, '105100', '短信提醒设置', 'SMS Settings', '{"smsConfig":["setting"]}');
 
 -- ----------------------------
 -- Table structure for operator
@@ -261,6 +265,7 @@ INSERT INTO `operator_power` VALUES (100004, 1000, '102100', 1, NULL);
 INSERT INTO `operator_power` VALUES (100005, 1000, '102102', 1, NULL);
 INSERT INTO `operator_power` VALUES (100006, 1000, '102103', 1, NULL);
 INSERT INTO `operator_power` VALUES (100007, 1000, '102104', 1, NULL);
+INSERT INTO `operator_power` VALUES (100025, 1000, '102107', 1, NULL);
 INSERT INTO `operator_power` VALUES (100008, 1000, '103100', 1, NULL);
 INSERT INTO `operator_power` VALUES (100009, 1000, '103107', 1, NULL);
 INSERT INTO `operator_power` VALUES (100014, 1000, '103106', 1, NULL);
@@ -273,7 +278,6 @@ INSERT INTO `operator_power` VALUES (100022, 1000, '105104', 1, NULL);
 INSERT INTO `operator_power` VALUES (100023, 1000, '105105', 1, NULL);
 INSERT INTO `operator_power` VALUES (100017, 1000, '105107', 1, NULL);
 INSERT INTO `operator_power` VALUES (100024, 1000, '105108', 1, NULL);
-INSERT INTO `operator_power` VALUES (100025, 1000, '105109', 1, NULL);
 
 
 -- ----------------------------
@@ -595,6 +599,8 @@ CREATE TABLE `sms_config` (
   `sendWindowEnd` varchar(5) NOT NULL DEFAULT '20:00',
   `minIntervalHours` int NOT NULL DEFAULT 24,
   `retryMax` int NOT NULL DEFAULT 3,
+  `noticeBeforeDays` int NOT NULL DEFAULT 30 COMMENT '到期前提醒提前天数(1-180)',
+  `noticeAfterDays` int NOT NULL DEFAULT 30 COMMENT '逾期催缴覆盖天数(1-180)',
   `reportToken` varchar(64) NOT NULL DEFAULT '' COMMENT '系统生成，不手填',
   `operator` varchar(40) DEFAULT '',
   `createDate` datetime DEFAULT NULL,
@@ -606,10 +612,12 @@ CREATE TABLE `sms_config` (
 -- Records of sms_config
 -- ----------------------------
 -- 默认行只保证“单行表有那一行”:enabled=0 + 各字段留空 → channelReady=false,配置页据此提示还缺哪几项,
--- 避免“看起来配好了其实发不出去”;具体 AK/签名/模板由园方在「短信提醒设置」页 105109 自行填写 20261213 新增,
+-- 避免“看起来配好了其实发不出去”;具体 AK/签名/模板由园方在「短信提醒设置」页 102107 自行填写 20261213 新增,
 -- 20261214 调整:园方常有多园区,短信 ${park} 改取每个墓位自己的 room.park,
 -- 「园区简称」配置项废弃,本建表语句不再包含 shortName 列(存量库可保留该空列,不影响读写),
-INSERT INTO `sms_config` VALUES (1, 0, 'aliyun', '', '', '', '', '', '', 500, 0.0450, '09:00', '20:00', 24, 3, '', '', '2026-12-13 00:00:00', '2026-12-13 00:00:00');
+-- 20261214 再增:noticeBeforeDays / noticeAfterDays 为欠费提醒的窗口天数(原先在 lib/feeNotice.js 里写死 30 天),
+-- 存量库无需手工加列——lib/smsConfig.js 的 ensureTable 会按 information_schema 幂等补列,
+INSERT INTO `sms_config` VALUES (1, 0, 'aliyun', '', '', '', '', '', '', 500, 0.0450, '09:00', '20:00', 24, 3, 30, 30, '', '', '2026-12-13 00:00:00', '2026-12-13 00:00:00');
 
 -- ----------------------------
 -- Table structure for reserve
